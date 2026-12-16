@@ -166,9 +166,13 @@ download() {  # download <url> <out> — resumable, visible progress
 # Which files the DOCXA package owns, relative to $DOCXA_HOME.
 # Anything not listed here is never touched by the updater.
 package_files() {
+    # docxa-opencode belongs here too: the OpenCode install path runs
+    # $PREFIX/etc/docxa-opencode/install-opencode-termux.sh, and a package directory
+    # without the CLI in it makes that installer think it is a standalone download.
     cat <<'EOF'
 VERSION
 versions.tsv
+docxa-opencode
 install-opencode-termux.sh
 CHANGELOG.md
 README.md

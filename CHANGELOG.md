@@ -10,6 +10,21 @@ Two version streams are tracked, and they are deliberately independent:
   written as `## OpenCode X.Y.Z` record the work done around a particular OpenCode build, from
   before the package had its own version number.
 
+## [1.2.1] — 2026-12-16 — DOCXA package
+
+The 1.2.0 notes said the installed package directory is self-contained. That became true for
+*installations*, but a package *update* still used the updater's own file list, which did not
+include `docxa-opencode` — so on a prefix updated from an older release the CLI was still missing
+from `$PREFIX/etc/docxa-opencode/`, and the OpenCode install path saw an incomplete package and
+fetched `main` instead of using what was on disk.
+
+### Fixed
+
+- `package_files` (the updater's list) includes `docxa-opencode`, so an update leaves the package
+  directory complete. Verified against a prefix that had been updated from 1.0.0.
+- Regression test (case 18): after an update, the installed installer must not report a lone
+  download, must not call the package incomplete, and must not make a bootstrap checkout.
+
 ## [1.2.0] — 2026-12-16 — DOCXA package
 
 Updating OpenCode itself is now a first-class feature. Until now the updater only knew about

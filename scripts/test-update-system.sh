@@ -429,6 +429,41 @@ else
     chk "skipped (set DOCXA_TEST_UPGRADE=1 to install and upgrade real OpenCode builds)" 0 0
 fi
 
+# ======================================== 18. the package directory stays self-contained
+# The OpenCode install path runs $PREFIX/etc/docxa-opencode/install-opencode-termux.sh.
+# If the CLI is missing from that directory, the installer decides it was downloaded
+# on its own and replaces the package with the published one.
+hdr "18. a package update keeps the package directory self-contained"
+D="$S/selfcontained"; rm -rf "$D"; mkdir -p "$D/bin" "$D/etc/docxa-opencode"
+cp "$CLI_SRC" "$D/bin/docxa-opencode"; chmod +x "$D/bin/docxa-opencode"
+cp "$REPO/versions.tsv" "$REPO/VERSION" "$D/etc/docxa-opencode/"
+printf '#!/bin/sh\necho "opencode v2.1.4"\n' >"$D/bin/opencode"; chmod +x "$D/bin/opencode"
+cat >"$D/etc/docxa-opencode/state.json" <<EOF
+{
+  "docxa_package_version": "1.0.0",
+  "opencode_version": "2.1.4",
+  "bin_subdir": "opencode-214",
+  "port": "43197",
+  "launcher_managed": false,
+  "launcher_sha256": "",
+  "prefix": "$D",
+  "installed_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "last_check": "2026-01-01T00:00:00Z",
+  "update_in_progress": "",
+  "last_updated_from": "1.0.0"
+}
+EOF
+out="$("$D/bin/docxa-opencode" update --prefix "$D" --force --no-opencode 2>&1)"; rc=$?
+chk "update exit" 0 "$rc"
+chk "CLI installed into the package directory" yes \
+    "$([ -f "$D/etc/docxa-opencode/docxa-opencode" ] && echo yes || echo no)"
+chk_has "package version applied" "applied" "$out"
+out="$(cd "$D/etc/docxa-opencode" && bash ./install-opencode-termux.sh --cli-only --prefix "$D" 2>&1)"
+chk_not_has "the package directory is not treated as a lone download" "downloaded on its own" "$out"
+chk_not_has "and is not called incomplete"                          "is incomplete"       "$out"
+chk "no bootstrap checkout was made" no "$([ -d "$D/var/lib/docxa-opencode/src" ] && echo yes || echo no)"
+
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && printf 'RESULT: all checks passed\n' || printf 'RESULT: %s failure(s)\n' "$FAIL"
