@@ -186,6 +186,11 @@ installed_pkg_version() {
     printf ''
 }
 launcher_path() { printf '%s' "$PREFIX_DIR/bin/opencode"; }
+launcher_version() {
+    local l; l="$(launcher_path)"
+    [ -f "$l" ] || { printf ''; return; }
+    sed -n 's/.*OpenCode v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) launcher.*/\1/p' "$l" | head -n1
+}
 launcher_bin_subdir() {
     local l; l="$(launcher_path)"
     [ -f "$l" ] || { printf ''; return; }
@@ -357,6 +362,7 @@ status_cmd() {
     fi
     msg ""
     launcher="$(launcher_path)"; subdir="$(launcher_bin_subdir)"; ocver="$(state_field opencode_version)"
+    [ -n "$ocver" ] || ocver="$(launcher_version)"
     if [ -f "$launcher" ]; then
         if [ "$(state_field launcher_managed)" = "true" ]; then
             ok "OpenCode:          v$ocver  (launcher DOCXA-managed)"
@@ -717,8 +723,14 @@ update_cmd() {
     if [ -n "$WITH_OPENCODE" ]; then
         msg ""
         msg "Installing OpenCode version: $WITH_OPENCODE (explicitly requested)"
-        bash "$DOCXA_HOME/install-opencode-termux.sh" --version "$WITH_OPENCODE" --prefix "$PREFIX_DIR"
-        write_state "$target" "$WITH_OPENCODE" "$(launcher_bin_subdir)" "$(state_field port)" "true" "$installed"
+        if ! bash "$DOCXA_HOME/install-opencode-termux.sh" --version "$WITH_OPENCODE" --prefix "$PREFIX_DIR"; then
+            warn "the DOCXA package update succeeded, but installing OpenCode $WITH_OPENCODE failed"
+            msg "  The package is at $target. OpenCode was not changed by the failed step."
+            msg "  Retry with:  docxa-opencode update --force --with-opencode $WITH_OPENCODE"
+            release_lock; UPDATE_CLEANED=true; rm -rf "$UPDATE_TMP"; trap - EXIT
+            return 3
+        fi
+        write_state "$target" "$(launcher_version)" "$(launcher_bin_subdir)" "$(state_field port)" "true" "$installed"
     fi
 
     if [ -d "$BACKUP_ROOT" ]; then

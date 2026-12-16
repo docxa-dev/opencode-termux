@@ -180,7 +180,13 @@ install_package() {
     local pkgver f src
     pkgver="$(head -n1 "$SCRIPT_DIR/VERSION" 2>/dev/null | tr -d '[:space:]')"
     [ -n "$pkgver" ] || die "VERSION file missing next to the installer — is the repository complete?"
-    [ -f "$SCRIPT_DIR/docxa-opencode" ] || die "docxa-opencode CLI missing next to the installer"
+    # The installer runs from a checkout, from the installed package directory, or
+    # (for --with-opencode) from $PREFIX/etc/docxa-opencode — find the CLI wherever it lives.
+    local cli_src=""
+    for c in "$SCRIPT_DIR/docxa-opencode" "$DOCXA_HOME_DIR/docxa-opencode" "$TARGET_PREFIX/bin/docxa-opencode"; do
+        [ -f "$c" ] && { cli_src="$c"; break; }
+    done
+    [ -n "$cli_src" ] || die "docxa-opencode CLI missing (looked next to the installer, in $DOCXA_HOME_DIR and in $TARGET_PREFIX/bin)"
 
     mkdir -p "$DOCXA_HOME_DIR/launcher" "$DOCXA_HOME_DIR/scripts" "$DOCXA_HOME_DIR/docs" "$TARGET_PREFIX/bin"
     while IFS= read -r f; do
@@ -196,7 +202,7 @@ install_package() {
             warn "package file not in the repository, skipped: $f"
         fi
     done < <(package_files_list)
-    install -m 0755 "$SCRIPT_DIR/docxa-opencode" "$TARGET_PREFIX/bin/docxa-opencode" \
+    install -m 0755 "$cli_src" "$TARGET_PREFIX/bin/docxa-opencode" \
         || die "could not install the docxa-opencode CLI"
     ok "package $pkgver -> $DOCXA_HOME_DIR"
 

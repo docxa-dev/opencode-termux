@@ -217,6 +217,24 @@ hdr "10. release tooling refuses to reuse a published version"
 chk "duplicate tag refused" 1 $?
 chk "duplicate tag explained" yes "$(grep -q "already exists" "$S/10.log" && echo yes || echo no)"
 
+# =================================================================== 11. --with-opencode
+# Network- and disk-heavy (~130 MB download, ~256 MB installed), so it is opt-in.
+if [ "${DOCXA_TEST_WITH_OPENCODE:-0}" = "1" ]; then
+    hdr "11. --with-opencode installs an OpenCode build in the sandbox"
+    WO="$S/wo"; rm -rf "$WO"; mkdir -p "$WO/bin"; ln -s "$PREFIX/glibc" "$WO/glibc"
+    bash "$REPO/install-opencode-termux.sh" --prefix "$WO" --cli-only >"$S/11i.log" 2>&1
+    "$WO/bin/docxa-opencode" update --prefix "$WO" --force --with-opencode 2.5.1 >"$S/11.log" 2>&1
+    chk "with-opencode exit" 0 $?
+    chk "OpenCode binary installed"      yes "$([ -f "$WO/lib/opencode-251/opencode" ] && echo yes || echo no)"
+    chk "launcher points at opencode-251" opencode-251 "$(sed -n 's|.*lib/\(opencode-[0-9]*\)/opencode.*|\1|p' "$WO/bin/opencode" | head -1)"
+    chk "state records OpenCode 2.5.1"   2.5.1 "$(field "$WO/etc/docxa-opencode/state.json" opencode_version)"
+    chk "state marks the launcher managed" true "$(field "$WO/etc/docxa-opencode/state.json" launcher_managed)"
+    chk "verify in the sandbox" 0 "$("$WO/bin/docxa-opencode" verify --prefix "$WO" >/dev/null 2>&1; echo $?)"
+    SVCPID="$(ps -eo pid,args 2>/dev/null | awk '/opencode-251\/opencode serve --service/ && !/awk/ {print $1; exit}')"
+    [ -n "$SVCPID" ] && kill "$SVCPID" 2>/dev/null
+    sleep 1
+fi
+
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && printf 'RESULT: all checks passed\n' || printf 'RESULT: %s failure(s)\n' "$FAIL"
