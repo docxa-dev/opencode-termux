@@ -202,8 +202,12 @@ install_package() {
             warn "package file not in the repository, skipped: $f"
         fi
     done < <(package_files_list)
-    install -m 0755 "$cli_src" "$TARGET_PREFIX/bin/docxa-opencode" \
-        || die "could not install the docxa-opencode CLI"
+    local cli_dst="$TARGET_PREFIX/bin/docxa-opencode"
+    if [ -f "$cli_dst" ] && [ "$(readlink -f "$cli_src" 2>/dev/null)" = "$(readlink -f "$cli_dst" 2>/dev/null)" ]; then
+        ok "CLI already in place: $cli_dst"
+    else
+        install -m 0755 "$cli_src" "$cli_dst" || die "could not install the docxa-opencode CLI"
+    fi
     ok "package $pkgver -> $DOCXA_HOME_DIR"
 
     : >"$DOCXA_HOME_DIR/managed.sha256"

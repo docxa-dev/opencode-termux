@@ -142,6 +142,18 @@ Release-tooling consistency fix. No runtime behaviour changed from 1.0.4.
   `PKG_VERSION` were bumped; a published package can no longer ship a README that disagrees with
   its own version.
 
+## [1.0.6] — 2026-12-16 — DOCXA package
+
+One fix, found by the new `--with-opencode` test case.
+
+### Fixed
+
+- **`--with-opencode` failed at its last step.** When the CLI is not shipped inside the package
+  directory, `install_package` fell back to `$PREFIX/bin/docxa-opencode` — and then tried to
+  `install` that file onto itself, which fails ("are the same file"). OpenCode had already been
+  installed by then, so the command exited 3 and the state was left without the OpenCode version.
+  The copy is now skipped when source and destination are the same file.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode
