@@ -1,0 +1,774 @@
+#!/usr/bin/env bash
+# DOCXA OpenCode Termux — package manager CLI
+# ---------------------------------------------------------------------------
+# Manages the DOCXA *package* (installer, Termux compatibility layer, version
+# manifest, documentation) for an OpenCode installation on native Android
+# Termux. It deliberately knows nothing about OpenCode's own internal updater,
+# and it never touches the OpenCode binaries or your configuration.
+#
+#   docxa-opencode status      what is installed, and where
+#   docxa-opencode check       is a newer DOCXA package release available?
+#   docxa-opencode update      update the DOCXA package (the main command)
+#   docxa-opencode versions    OpenCode versions you can install
+#   docxa-opencode rollback    undo the last DOCXA package update
+#   docxa-opencode verify      check that the installation is healthy
+#
+# Two independent version numbers are tracked and never confused:
+#   DOCXA package version   PKG_VERSION below, released as tag pkg-vX.Y.Z
+#   OpenCode version        upstream OpenCode, listed in versions.tsv
+#
+# Everything the updater owns lives under $PREFIX/etc/docxa-opencode/ plus
+# $PREFIX/bin/docxa-opencode. Nothing else on the system is written to.
+# User configuration ($PREFIX/etc/docxa-opencode/docxa-opencode.conf) is never
+# overwritten, and files you have edited are backed up rather than clobbered.
+#
+# Exit codes:  0 ok · 10 update available · 20 not installed · 1 usage/error
+#              2 network · 3 lock/verification failure
+# ---------------------------------------------------------------------------
+
+set -euo pipefail
+
+PKG_VERSION="1.0.0"          # DOCXA package version — must match ./VERSION
+PKG_NAME="docxa-opencode"
+REPO_SLUG="docxa-dev/opencode-termux"
+REPO_URL="https://github.com/$REPO_SLUG"
+TAG_PREFIX="pkg-v"
+
+API_BASE="${DOCXA_API_BASE:-https://api.github.com}"
+DL_BASE="${DOCXA_RELEASE_BASE:-$REPO_URL/releases/download}"
+RAW_BASE="${DOCXA_RAW_BASE:-https://raw.githubusercontent.com/$REPO_SLUG}"
+
+PREFIX_DIR="${DOCXA_PREFIX:-${PREFIX:-/data/data/com.termux/files/usr}}"
+DOCXA_HOME="${DOCXA_HOME:-$PREFIX_DIR/etc/docxa-opencode}"
+CONF="$DOCXA_HOME/$PKG_NAME.conf"
+STATE="$DOCXA_HOME/state.json"
+MANAGED="$DOCXA_HOME/managed.sha256"
+BACKUP_ROOT="$DOCXA_HOME/backups"
+CACHE="${DOCXA_CACHE:-$DOCXA_HOME/cache}"
+LOCK="$DOCXA_HOME/.lock"
+KEEP_BACKUPS="${DOCXA_KEEP_BACKUPS:-3}"
+
+# ------------------------------------------------------------------ output
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_OK=$'\033[32m'; C_ERR=$'\033[31m'; C_WARN=$'\033[33m'; C_DIM=$'\033[2m'; C_OFF=$'\033[0m'
+else
+    C_OK=''; C_ERR=''; C_WARN=''; C_DIM=''; C_OFF=''
+fi
+msg()  { printf '%s\n' "$*"; }
+ok()   { printf '  %s✓%s %s\n' "$C_OK" "$C_OFF" "$*"; }
+warn() { printf '  %s!%s %s\n' "$C_WARN" "$C_OFF" "$*"; }
+step() { printf '  %s·%s %s\n' "$C_DIM" "$C_OFF" "$*"; }
+die()  { local c="$1"; shift; printf '%sError:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; exit "$c"; }
+
+# ------------------------------------------------------------------ usage
+usage() {
+    cat <<'EOF'
+DOCXA OpenCode Termux — package manager
+
+Usage: docxa-opencode <command> [options]
+
+Commands
+  status              show the installed DOCXA package and OpenCode version
+  check               report whether a newer DOCXA package is available
+  update              update the DOCXA package to the latest release
+  versions            list installable OpenCode versions and package releases
+  rollback            restore the files saved by the previous update
+  verify              check that the installation is healthy
+  help                this text
+
+Update options
+  --check             check only; do not change anything
+  --dry-run           show what would change, then stop
+  --version X.Y.Z     update to a specific DOCXA package version
+  --force             re-apply even if already at the target version
+  --keep-local        never replace files you have edited (keep yours)
+  --with-opencode S   after the package update, install OpenCode version S
+                      (S = 2.1.4, a version number, or "latest") — explicit opt-in
+  --relaunch          re-render the opencode launcher if its template changed
+  --offline-tarball P apply a package tarball you already have (no network)
+  --release-version V with --offline-tarball: the package version it contains
+  --sha256 H          expected sha256 of the offline tarball
+  --to SET            rollback: restore a specific backup set
+  --yes               do not ask for confirmation
+  --quiet             errors and warnings only
+
+Global options
+  --prefix DIR        operate on DIR instead of $PREFIX (testing)
+  --version-cli       print this CLI's DOCXA package version
+  -h, --help          this text
+
+Environment
+  DOCXA_PREFIX        prefix to operate on            (default: $PREFIX)
+  DOCXA_HOME          package directory (default: $PREFIX/etc/docxa-opencode)
+  DOCXA_API_BASE      GitHub API base                 (default: api.github.com)
+  DOCXA_RELEASE_BASE  release download base
+  GITHUB_TOKEN        optional; raises the GitHub API rate limit
+
+Exit codes: 0 ok · 10 update available · 20 not installed · 1 error · 2 network · 3 lock/failed check
+EOF
+}
+
+# --------------------------------------------------------------- helpers
+json_field() {  # json_field <file> <key>
+    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\(.*\)$/\1/p" "$1" 2>/dev/null \
+        | head -n1 | sed -e 's/^"//' -e 's/",\{0,1\}$//' -e 's/,$//' -e 's/^[[:space:]]*//' \
+        || true
+}
+sha256_of()     { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+normalize_ver() { printf '%s' "${1#v}" | sed 's/-.*$//'; }
+ver_gt() {  # ver_gt A B -> true when A > B
+    local -a a b; local i x y
+    IFS='.' read -r -a a <<<"$(normalize_ver "$1")"
+    IFS='.' read -r -a b <<<"$(normalize_ver "$2")"
+    for i in 0 1 2; do
+        x="${a[$i]:-0}"; y="${b[$i]:-0}"
+        case "$x$y" in *[!0-9]*) return 1 ;; esac
+        [ "$x" -gt "$y" ] && return 0
+        [ "$x" -lt "$y" ] && return 1
+    done
+    return 1
+}
+http_get() {  # http_get <url> <out>  — quiet, retrying
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -t 3 -T 15 -O "$2" "$1"
+    else
+        return 127
+    fi
+}
+download() {  # download <url> <out> — resumable, visible progress
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --retry 3 --retry-delay 2 --connect-timeout 15 $DL_QUIET -C - -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -c -t 3 -T 30 $DL_QUIET -O "$2" "$1"
+    else
+        die 2 "neither curl nor wget is available"
+    fi
+}
+
+# Which files the DOCXA package owns, relative to $DOCXA_HOME.
+# Anything not listed here is never touched by the updater.
+package_files() {
+    cat <<'EOF'
+VERSION
+versions.tsv
+install-opencode-termux.sh
+CHANGELOG.md
+README.md
+launcher/opencode.template
+scripts/verify-install.sh
+scripts/release.sh
+docs/GLIBC.md
+docs/VERSIONS.md
+docs/UPDATES.md
+docs/RELEASING.md
+docs/ORIGINAL-README.md
+EOF
+}
+is_exec_file() {
+    case "$1" in
+        *.sh|docxa-opencode) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ state
+installed_pkg_version() {
+    if [ -f "$STATE" ]; then
+        local v; v="$(json_field "$STATE" docxa_package_version)"
+        [ -n "$v" ] && { printf '%s' "$v"; return; }
+    fi
+    if [ -f "$DOCXA_HOME/VERSION" ]; then
+        head -n1 "$DOCXA_HOME/VERSION" | tr -d '[:space:]'; return
+    fi
+    printf ''
+}
+launcher_path() { printf '%s' "$PREFIX_DIR/bin/opencode"; }
+launcher_bin_subdir() {
+    local l; l="$(launcher_path)"
+    [ -f "$l" ] || { printf ''; return; }
+    sed -n 's|.*lib/\(opencode-[0-9][0-9]*\)/opencode.*|\1|p' "$l" | head -n1
+}
+state_field() { [ -f "$STATE" ] && json_field "$STATE" "$1" || printf ''; }
+managed_hash() {  # managed_hash <relative path>
+    [ -f "$MANAGED" ] || { printf ''; return; }
+    awk -v p="$1" '$2==p {print $1; exit}' "$MANAGED" 2>/dev/null || printf ''
+}
+launcher_hash() {
+    local l; l="$(launcher_path)"
+    [ -f "$l" ] && sha256_of "$l" || printf ''
+}
+write_state() {  # <pkgver> <ocver> <subdir> <port> <launcher_managed> <previous_version>
+    mkdir -p "$DOCXA_HOME"
+    local prev_at="" prev_check=""
+    [ -f "$STATE" ] && { prev_at="$(state_field installed_at)"; prev_check="$(state_field last_check)"; }
+    cat >"$STATE.tmp" <<EOF
+{
+  "docxa_package_version": "$1",
+  "opencode_version": "$2",
+  "bin_subdir": "$3",
+  "port": "$4",
+  "launcher_managed": $5,
+  "launcher_sha256": "$(launcher_hash)",
+  "prefix": "$PREFIX_DIR",
+  "installed_at": "${prev_at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}",
+  "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "last_check": "${prev_check:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}",
+  "update_in_progress": "",
+  "last_updated_from": "$6"
+}
+EOF
+    mv "$STATE.tmp" "$STATE"
+}
+record_managed() {
+    mkdir -p "$DOCXA_HOME"
+    : >"$MANAGED.tmp"
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        [ -f "$DOCXA_HOME/$f" ] && printf '%s  %s\n' "$(sha256_of "$DOCXA_HOME/$f")" "$f" >>"$MANAGED.tmp"
+    done < <(package_files)
+    mv "$MANAGED.tmp" "$MANAGED"
+}
+
+# ------------------------------------------------------------------ lock
+LOCK_FD=""
+acquire_lock() {
+    mkdir -p "$DOCXA_HOME"
+    if ! command -v flock >/dev/null 2>&1; then
+        warn "flock not available — skipping the concurrent-update lock"
+        return 0
+    fi
+    if ! exec {LOCK_FD}>>"$LOCK" 2>/dev/null; then
+        warn "could not open the lock file; continuing without it"
+        LOCK_FD=""
+        return 0
+    fi
+    if ! flock -n "$LOCK_FD"; then
+        local holder; holder="$(tail -n1 "$LOCK" 2>/dev/null || true)"
+        exec {LOCK_FD}>&- 2>/dev/null || true
+        LOCK_FD=""
+        die 3 "another ${PKG_NAME} update is already running${holder:+ (pid $holder)}. If that is wrong, remove $LOCK"
+    fi
+    printf '%s\n' "$$" >&"$LOCK_FD"
+}
+release_lock() {
+    [ -n "$LOCK_FD" ] || return 0
+    flock -u "$LOCK_FD" 2>/dev/null || true
+    exec {LOCK_FD}>&- 2>/dev/null || true
+    LOCK_FD=""
+    rm -f "$LOCK"
+}
+
+# ------------------------------------------------------------------ github
+# newest DOCXA package release -> "<version>\t<tag>\t<asset>\t<sha256>\t<source>"
+latest_package_release() {
+    local tmp="$1" json="$1/releases.json" ver tag asset digest
+    mkdir -p "$tmp"
+    if [ -n "${OFFLINE_TARBALL:-}" ]; then
+        printf '%s\t%s\t%s\t%s\t%s\n' \
+            "${OFFLINE_VERSION:-$PKG_VERSION}" "offline" "$(basename "$OFFLINE_TARBALL")" "${OFFLINE_SHA:-}" "offline-tarball"
+        return 0
+    fi
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        curl -fsSL --retry 3 --connect-timeout 15 -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "$API_BASE/repos/$REPO_SLUG/releases?per_page=100" -o "$json" 2>/dev/null || rm -f "$json"
+    else
+        http_get "$API_BASE/repos/$REPO_SLUG/releases?per_page=100" "$json" 2>/dev/null || rm -f "$json"
+    fi
+    if [ -s "$json" ]; then
+        best_ver=""; best_tag=""
+        local t
+        while IFS= read -r t; do
+            case "$t" in "$TAG_PREFIX"*) ;; *) continue ;; esac
+            case "$t" in *-rc*|*-beta*|*-alpha*) [ "${ALLOW_PRERELEASE:-false}" = true ] || continue ;; esac
+            ver="${t#$TAG_PREFIX}"
+            [ -n "$ver" ] || continue
+            if [ -z "${best_ver:-}" ] || ver_gt "$ver" "$best_ver"; then best_ver="$ver"; best_tag="$t"; fi
+        done < <(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$json")
+        if [ -n "${best_tag:-}" ]; then
+            asset="$(awk -v t="$best_tag" '
+                $0 ~ ("\"tag_name\": \"" t "\"") {found=1}
+                found && /browser_download_url/ {gsub(/.*\//,""); gsub(/".*/,""); print; exit}
+            ' "$json")"
+            [ -n "$asset" ] || asset="${PKG_NAME}-${best_ver}.tar.gz"
+            digest="$(awk -v t="$best_tag" '
+                $0 ~ ("\"tag_name\": \"" t "\"") {found=1}
+                found && /"digest"/ {if ($0 !~ /null/) {gsub(/.*sha256:/,""); gsub(/".*/,""); print; exit}}
+            ' "$json")"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$best_ver" "$best_tag" "$asset" "$digest" "github-release"
+            return 0
+        fi
+    fi
+    # fallback: the VERSION file on the default branch (no asset metadata available)
+    local vf="$tmp/VERSION"
+    if http_get "$RAW_BASE/main/VERSION" "$vf" 2>/dev/null; then
+        ver="$(head -n1 "$vf" | tr -d '[:space:]')"
+        if [ -n "$ver" ]; then
+            printf '%s\t%s\t%s\t%s\t%s\n' "$ver" "$TAG_PREFIX$ver" "${PKG_NAME}-${ver}.tar.gz" "" "branch-version-file"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# ------------------------------------------------------------------ commands
+check_cmd() {
+    local tmp; tmp="$(mktemp -d)"
+    local installed; installed="$(installed_pkg_version)"
+    if [ -z "$installed" ]; then
+        warn "no DOCXA package metadata found under $DOCXA_HOME"
+        msg "  Run the installer, or adopt this installation with: $PKG_NAME update"
+        rm -rf "$tmp"; return 20
+    fi
+    local line latest source
+    if ! line="$(latest_package_release "$tmp")"; then
+        rm -rf "$tmp"
+        die 2 "could not reach GitHub ($API_BASE) — check your network and retry"
+    fi
+    IFS=$'\t' read -r latest _tag _asset _digest source <<<"$line"
+    rm -rf "$tmp"
+    if ver_gt "$latest" "$installed"; then
+        ok "update available: DOCXA package $installed → $latest  (source: $source)"
+        return 10
+    fi
+    ok "up to date: DOCXA package $installed (latest published: $latest)"
+    return 0
+}
+
+status_cmd() {
+    local installed launcher subdir ocver n
+    installed="$(installed_pkg_version)"
+    msg "DOCXA OpenCode Termux"
+    msg ""
+    msg "  CLI version:       $PKG_VERSION"
+    if [ -n "$installed" ]; then
+        ok "DOCXA package:     $installed"
+        step "installed: $(state_field installed_at)   updated: $(state_field updated_at)"
+        [ -n "$(state_field last_updated_from)" ] && step "last updated from: $(state_field last_updated_from)"
+    else
+        warn "DOCXA package:     not found under $DOCXA_HOME"
+        step "the OpenCode install may predate the package manager — run: $PKG_NAME update"
+    fi
+    msg ""
+    launcher="$(launcher_path)"; subdir="$(launcher_bin_subdir)"; ocver="$(state_field opencode_version)"
+    if [ -f "$launcher" ]; then
+        if [ "$(state_field launcher_managed)" = "true" ]; then
+            ok "OpenCode:          v$ocver  (launcher DOCXA-managed)"
+        else
+            ok "OpenCode:          launcher → lib/${subdir:-?} (not DOCXA-managed)"
+            step "run 'opencode --version' for the authoritative OpenCode version"
+        fi
+        step "launcher:          $launcher"
+        local s_port; s_port="$(state_field port)"
+        step "service port:      ${s_port:-unknown}"
+    else
+        warn "OpenCode:          no launcher at $launcher (package-only installation)"
+    fi
+    if [ -x "$PREFIX_DIR/glibc/bin/ld.so" ] && [ -f "$PREFIX_DIR/glibc/lib/libc.so.6" ]; then
+        ok "GLIBC runtime:     ready ($PREFIX_DIR/glibc/bin/ld.so)"
+    elif [ -d "$PREFIX_DIR/glibc" ]; then
+        warn "GLIBC runtime:     incomplete (loader or libc.so.6 missing)"
+    else
+        warn "GLIBC runtime:     absent (see docs/GLIBC.md)"
+    fi
+    n="$(ls -1d "$PREFIX_DIR"/lib/opencode-* 2>/dev/null | wc -l | tr -d ' ')"
+    step "OpenCode builds:   ${n:-0}"
+    msg ""
+    return 0
+}
+
+versions_cmd() {
+    local tmp; tmp="$(mktemp -d)"
+    msg "OpenCode versions you can install (versions.tsv):"
+    msg ""
+    if [ -f "$DOCXA_HOME/versions.tsv" ]; then
+        printf '  %-9s %-14s %-13s %s\n' VERSION CHANNEL BIN_DIR DESCRIPTION
+        grep -v '^#' "$DOCXA_HOME/versions.tsv" | grep -v '^[[:space:]]*$' | tail -n +2 \
+        | while IFS=$'\t' read -r ver chan label subdir port kind asset sha notes; do
+            printf '  %-9s %-14s %-13s %s\n' "v$ver" "$chan" "$subdir" "$label"
+        done
+    else
+        warn "versions.tsv not found under $DOCXA_HOME"
+    fi
+    msg ""
+    msg "Install or switch with: bash $DOCXA_HOME/install-opencode-termux.sh --version <x.y.z>"
+    msg ""
+    msg "DOCXA package releases on GitHub:"
+    local line
+    if line="$(latest_package_release "$tmp")"; then
+        IFS=$'\t' read -r _v _tag _a _d _s <<<"$line"
+        msg "  latest tag:  $_tag   (installed package: $(installed_pkg_version))"
+        msg "  all:         $REPO_URL/releases"
+    else
+        warn "could not reach GitHub — list them at $REPO_URL/releases"
+    fi
+    rm -rf "$tmp"
+    return 0
+}
+
+# ---- apply a staged payload (dry-run aware) --------------------------------
+plan_and_apply() {  # plan_and_apply <payload-root> <target-version>
+    local payload="$1" target="$2"
+    local prev_ver; prev_ver="$(installed_pkg_version)"
+    local ts; ts="$(date +%Y%m%d-%H%M%S)"
+    local backup="$BACKUP_ROOT/$ts"
+    local applied=0 skipped=0 localmod=0 unchanged=0
+    local -a to_write=()
+
+    if [ "$DRY_RUN" = true ]; then msg "Plan (dry run — nothing is written):"; else msg "Applying DOCXA package $target"; fi
+
+    local f src dst new_h old_h disk_h
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        src="$payload/$f"; dst="$DOCXA_HOME/$f"
+        [ -f "$src" ] || { warn "payload lacks $f — skipped"; skipped=$((skipped+1)); continue; }
+        new_h="$(sha256_of "$src")"; old_h="$(managed_hash "$f")"; disk_h=""
+        [ -f "$dst" ] && disk_h="$(sha256_of "$dst")"
+        if [ "$new_h" = "$disk_h" ]; then unchanged=$((unchanged+1)); continue; fi
+        if [ -n "$disk_h" ] && [ -n "$old_h" ] && [ "$disk_h" != "$old_h" ]; then
+            localmod=$((localmod+1))
+            if [ "$KEEP_LOCAL" = true ]; then
+                warn "keeping your edited copy of $f (--keep-local)"; continue
+            fi
+            warn "you edited $f — your copy is saved in backups/$ts/files/$f"
+        fi
+        to_write+=("$f")
+        if [ "$DRY_RUN" = true ]; then
+            if [ -f "$dst" ]; then step "would update $f"; else step "would add    $f"; fi
+        fi
+    done < <(package_files)
+
+    if [ "$DRY_RUN" = true ]; then
+        step "would install the CLI to $PREFIX_DIR/bin/$PKG_NAME"
+        step "would record DOCXA package version $target in $DOCXA_HOME/VERSION"
+        msg ""; msg "Dry run complete — nothing was changed."
+        return 0
+    fi
+
+    if [ "${#to_write[@]}" -gt 0 ]; then
+        mkdir -p "$backup/files"
+        for f in "${to_write[@]}"; do
+            dst="$DOCXA_HOME/$f"
+            if [ -f "$dst" ]; then
+                mkdir -p "$backup/files/$(dirname "$f")"
+                cp -p "$dst" "$backup/files/$f"
+            fi
+        done
+        [ -f "$MANAGED" ] && cp -p "$MANAGED" "$backup/managed.sha256" || true
+        [ -f "$STATE" ]   && cp -p "$STATE"   "$backup/state.json" || true
+        printf 'from=%s\nto=%s\nwhen=%s\n' "$prev_ver" "$target" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$backup/meta"
+        step "backup: $backup"
+    fi
+
+    # mark in-progress so an interrupted run is detectable and repairable
+    if [ -f "$STATE" ]; then
+        sed "s/\"update_in_progress\": \"[^\"]*\"/\"update_in_progress\": \"$target\"/" "$STATE" >"$STATE.tmp" \
+            && mv "$STATE.tmp" "$STATE"
+    fi
+
+    for f in "${to_write[@]}"; do
+        src="$payload/$f"; dst="$DOCXA_HOME/$f"
+        mkdir -p "$(dirname "$dst")"
+        if is_exec_file "$f"; then install -m 0755 "$src" "$dst"; else install -m 0644 "$src" "$dst"; fi
+        applied=$((applied+1))
+        [ "$QUIET" = true ] || step "wrote $f"
+    done
+
+    if [ -f "$payload/$PKG_NAME" ]; then
+        install -m 0755 "$payload/$PKG_NAME" "$PREFIX_DIR/bin/$PKG_NAME.new"
+        mv -f "$PREFIX_DIR/bin/$PKG_NAME.new" "$PREFIX_DIR/bin/$PKG_NAME"
+        ok "CLI: $PREFIX_DIR/bin/$PKG_NAME (package $target)"
+    fi
+
+    record_managed
+
+    # keep the OpenCode facts we already knew; never guess them
+    local ocver subdir port lmanaged lhash
+    ocver="$(state_field opencode_version)"; subdir="$(state_field bin_subdir)"
+    [ -n "$subdir" ] || subdir="$(launcher_bin_subdir)"
+    port="$(state_field port)"; lmanaged="$(state_field launcher_managed)"
+    [ -n "$lmanaged" ] || lmanaged="false"
+    lhash="$(launcher_hash)"
+
+    write_state "$target" "$ocver" "$subdir" "$port" "$lmanaged" "$prev_ver"
+
+    # the launcher: only when we own it, only when it is unmodified
+    local ltpl="$DOCXA_HOME/launcher/opencode.template"
+    local cur; cur="$(launcher_path)"
+    if [ "$RELAUNCH" = true ] && [ -n "$subdir" ] && [ -f "$ltpl" ] && [ -f "$cur" ]; then
+        local want_h; want_h="$(state_field launcher_sha256)"
+        if [ "$lmanaged" = true ] && { [ -z "$want_h" ] || [ "$lhash" = "$want_h" ]; }; then
+            [ -d "$backup" ] || mkdir -p "$backup"
+            cp -p "$cur" "$backup/opencode.launcher.bak" 2>/dev/null || true
+            sed -e "s/@@BIN_SUBDIR@@/$subdir/g" -e "s/@@PORT@@/$port/g" \
+                -e "s/@@VERSION@@/${ocver:-unknown}/g" "$ltpl" >"$cur.new"
+            install -m 0755 "$cur.new" "$cur"; rm -f "$cur.new"
+            ok "launcher re-rendered from the updated template"
+        else
+            warn "launcher left untouched (not DOCXA-managed or locally modified): $cur"
+        fi
+    elif [ -f "$cur" ]; then
+        step "launcher left as-is (--relaunch re-renders it from the template)"
+    fi
+
+    msg ""
+    ok "applied: $applied changed, $unchanged already current, $localmod locally edited"
+    return 0
+}
+
+verify_cmd() {
+    local fails=0
+    msg "Verifying DOCXA OpenCode Termux"
+    if [ -x "$PREFIX_DIR/bin/$PKG_NAME" ]; then ok "$PKG_NAME is executable"; else warn "$PKG_NAME missing"; fails=$((fails+1)); fi
+    local count=0
+    if [ -f "$MANAGED" ]; then
+        local h p d
+        while read -r h p; do
+            [ -n "$p" ] || continue
+            count=$((count+1)); d="$DOCXA_HOME/$p"
+            if [ ! -f "$d" ]; then warn "managed file missing: $p"; fails=$((fails+1))
+            elif [ "$(sha256_of "$d")" != "$h" ]; then warn "managed file modified: $p"; fi
+        done <"$MANAGED"
+        ok "managed files checked ($count tracked)"
+    else
+        warn "no managed.sha256 — this package was not installed by $PKG_NAME"; fails=$((fails+1))
+    fi
+    if [ -f "$DOCXA_HOME/VERSION" ]; then
+        if [ "$(head -n1 "$DOCXA_HOME/VERSION" | tr -d '[:space:]')" = "$(installed_pkg_version)" ]; then
+            ok "package version: $(installed_pkg_version)"
+        else
+            warn "VERSION file and state.json disagree"; fails=$((fails+1))
+        fi
+    else
+        warn "VERSION file missing"; fails=$((fails+1))
+    fi
+    local l subdir; l="$(launcher_path)"; subdir="$(launcher_bin_subdir)"
+    if [ -f "$l" ]; then
+        if [ -n "$subdir" ] && [ -x "$PREFIX_DIR/lib/$subdir/opencode" ]; then
+            ok "OpenCode binary present: lib/$subdir/opencode"
+        else
+            warn "launcher present but its binary was not found (lib/${subdir:-?})"; fails=$((fails+1))
+        fi
+        if [ -x "$PREFIX_DIR/glibc/bin/ld.so" ] && [ -f "$PREFIX_DIR/glibc/lib/libc.so.6" ]; then
+            ok "GLIBC loader present: $PREFIX_DIR/glibc/bin/ld.so"
+        else
+            warn "GLIBC loader missing — OpenCode cannot start (see docs/GLIBC.md)"; fails=$((fails+1))
+        fi
+    else
+        step "no OpenCode launcher installed (package-only installation)"
+    fi
+    if [ -f "$STATE" ] && [ -n "$(state_field update_in_progress)" ]; then
+        warn "a previous update was interrupted (target $(state_field update_in_progress)) — re-run: $PKG_NAME update"
+        fails=$((fails+1))
+    fi
+    msg ""
+    if [ "$fails" -eq 0 ]; then ok "all checks passed"; return 0; fi
+    warn "$fails check(s) need attention"
+    return 1
+}
+
+rollback_cmd() {
+    [ -d "$BACKUP_ROOT" ] || die 1 "no backups found under $BACKUP_ROOT"
+    local set="${ROLLBACK_TO:-}"
+    [ -n "$set" ] || set="$(ls -1 "$BACKUP_ROOT" | sort | tail -n1)"
+    local dir="$BACKUP_ROOT/$set"
+    [ -d "$dir" ] || die 1 "no such backup set: $set"
+    msg "Rolling back to the files saved by the $set update"
+    [ -f "$dir/meta" ] && sed 's/^/  /' "$dir/meta"
+    if [ "$DRY_RUN" = true ]; then
+        ( cd "$dir/files" 2>/dev/null && find . -type f | sed 's|^\./|  would restore |' ) || true
+        msg ""; msg "Dry run complete — nothing was changed."
+        return 0
+    fi
+    [ -d "$dir/files" ] || die 1 "backup set $set holds no files (that update only added files)"
+    ( cd "$dir/files" && find . -type f -print0 | while IFS= read -r -d '' f; do
+        rel="${f#./}"
+        mkdir -p "$DOCXA_HOME/$(dirname "$rel")"
+        cp -p "$f" "$DOCXA_HOME/$rel"
+        printf '  restored %s\n' "$rel"
+      done )
+    [ -f "$dir/managed.sha256" ] && cp -p "$dir/managed.sha256" "$MANAGED" || true
+    if [ -f "$dir/state.json" ]; then
+        sed "s/\"update_in_progress\": \"[^\"]*\"/\"update_in_progress\": \"\"/" "$dir/state.json" >"$STATE"
+    fi
+    [ -f "$dir/opencode.launcher.bak" ] && install -m 0755 "$dir/opencode.launcher.bak" "$(launcher_path)" || true
+    ok "rolled back to DOCXA package $(installed_pkg_version)"
+    msg "  OpenCode itself was never modified — there is nothing to roll back there."
+    return 0
+}
+
+update_cmd() {
+    mkdir -p "$DOCXA_HOME" "$CACHE"
+    acquire_lock
+    local tmp; tmp="$(mktemp -d)"
+    local cleaned=false
+    finish() { if [ "$cleaned" = false ]; then cleaned=true; rm -rf "$tmp"; fi; release_lock; }
+    trap finish EXIT
+
+    local installed; installed="$(installed_pkg_version)"
+    local line target tag asset digest source
+    if [ -n "$PKG_TARGET" ]; then
+        target="$PKG_TARGET"; tag="$TAG_PREFIX$target"; source="explicit"
+        asset="${ASSET_NAME:-$PKG_NAME-$target.tar.gz}"; digest="${OFFLINE_SHA:-}"
+    else
+        if ! line="$(latest_package_release "$tmp")"; then
+            die 2 "could not reach GitHub ($API_BASE) — check your network and retry"
+        fi
+        IFS=$'\t' read -r target tag asset digest source <<<"$line"
+    fi
+    [ -n "$target" ] || die 1 "could not determine the newest DOCXA package version"
+
+    msg "DOCXA OpenCode Termux — updater"
+    msg "  installed package: ${installed:-none}"
+    msg "  target package:    $target   ($tag, via $source)"
+
+    if [ -n "$installed" ] && [ "$target" = "$installed" ] && [ "$FORCE" != true ] && [ -z "$WITH_OPENCODE" ]; then
+        msg ""
+        ok "already at DOCXA package $target — nothing to do"
+        step "OpenCode was not touched. Use --force to re-apply, --version X.Y.Z to pin a release."
+        return 0
+    fi
+
+    local tb="$CACHE/$asset"
+    if [ -n "$OFFLINE_TARBALL" ]; then
+        tb="$OFFLINE_TARBALL"; step "using local package tarball: $tb"
+    else
+        step "downloading $asset"
+        download "$DL_BASE/$tag/$asset" "$tb" || die 2 "download failed: $DL_BASE/$tag/$asset"
+    fi
+    [ -f "$tb" ] || die 1 "package tarball not found: $tb"
+    gzip -t "$tb" 2>/dev/null || die 1 "$tb is not a valid gzip archive (interrupted download? delete it and retry)"
+
+    local got; got="$(sha256_of "$tb")"
+    local expect="${OFFLINE_SHA:-${digest:-}}"
+    if [ -n "$expect" ]; then
+        if [ "$got" = "$expect" ]; then ok "sha256 verified: $got"
+        else die 1 "sha256 mismatch for $asset
+  expected $expect
+  got      $got
+  (delete $tb and retry if the download was interrupted)"; fi
+    else
+        local sums="$tmp/SHA256SUMS"
+        if http_get "$DL_BASE/$tag/SHA256SUMS" "$sums" 2>/dev/null; then
+            expect="$(grep -E "[[:space:]]\*?${asset//./\\.}$" "$sums" | awk '{print $1}' | head -n1)"
+            [ -n "$expect" ] || expect="$(head -n1 "$sums" | awk '{print $1}')"
+            if [ "$got" = "$expect" ]; then ok "sha256 verified against the release SHA256SUMS: $got"
+            else die 1 "sha256 mismatch against $tag/SHA256SUMS (expected $expect, got $got)"; fi
+        else
+            warn "no published digest for $asset — continuing without checksum verification"
+        fi
+    fi
+
+    local stage="$tmp/payload"; mkdir -p "$stage"
+    tar -xzf "$tb" -C "$stage" || die 1 "could not extract $tb"
+    local root pv
+    root="$(find "$stage" -maxdepth 2 -name VERSION -type f -exec dirname {} \; 2>/dev/null | head -n1)"
+    [ -n "$root" ] || root="$(find "$stage" -maxdepth 1 -mindepth 1 -type d | head -n1)"
+    [ -n "$root" ] && [ -d "$root" ] || die 1 "unexpected package layout in $asset"
+    pv="$(head -n1 "$root/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    if [ -n "$pv" ] && [ "$pv" != "$target" ]; then
+        warn "payload declares package version '$pv' but the release is '$target'"
+    fi
+    [ -f "$root/$PKG_NAME" ] || die 1 "payload does not contain the $PKG_NAME CLI"
+    bash -n "$root/$PKG_NAME" 2>/dev/null || die 1 "payload CLI failed a syntax check"
+    local chk
+    while IFS= read -r chk; do
+        case "$chk" in *.sh) [ -f "$root/$chk" ] && { bash -n "$root/$chk" || die 1 "payload script $chk failed a syntax check"; } ;; esac
+    done < <(package_files)
+    ok "payload staged and validated (package ${pv:-$target})"
+
+    plan_and_apply "$root" "$target"
+
+    if [ "$DRY_RUN" = true ]; then release_lock; cleaned=true; rm -rf "$tmp"; trap - EXIT; return 0; fi
+
+    msg ""
+    msg "Verifying the update"
+    local now; now="$(head -n1 "$DOCXA_HOME/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    if [ "$now" = "$target" ]; then ok "package version is now $now"; else die 3 "update did not take effect (VERSION says '${now:-?}')"; fi
+    if [ -x "$PREFIX_DIR/bin/$PKG_NAME" ]; then
+        local cli_out; cli_out="$("$PREFIX_DIR/bin/$PKG_NAME" --version-cli 2>&1 || true)"
+        if [ "$cli_out" = "$target" ]; then ok "updated CLI reports $cli_out"
+        else warn "updated CLI reports '${cli_out:-nothing}' (expected $target)"; fi
+    fi
+    if [ -f "$(launcher_path)" ]; then
+        local lsub; lsub="$(launcher_bin_subdir)"
+        if [ -n "$lsub" ] && [ -x "$PREFIX_DIR/lib/$lsub/opencode" ]; then
+            ok "OpenCode still installed and untouched: lib/$lsub/opencode"
+        else
+            warn "the launcher's OpenCode binary was not found under lib/ — check: opencode --version"
+        fi
+    fi
+
+    if [ -n "$WITH_OPENCODE" ]; then
+        msg ""
+        msg "Installing OpenCode version: $WITH_OPENCODE (explicitly requested)"
+        bash "$DOCXA_HOME/install-opencode-termux.sh" --version "$WITH_OPENCODE" --prefix "$PREFIX_DIR"
+        write_state "$target" "$WITH_OPENCODE" "$(launcher_bin_subdir)" "$(state_field port)" "true" "$installed"
+    fi
+
+    if [ -d "$BACKUP_ROOT" ]; then
+        ls -1 "$BACKUP_ROOT" | sort | head -n "-$KEEP_BACKUPS" | while read -r old; do
+            [ -n "$old" ] && rm -rf "$BACKUP_ROOT/$old"; done
+    fi
+
+    msg ""
+    ok "DOCXA package $target applied${installed:+ (from $installed)}"
+    msg "  OpenCode was not modified. Your configuration was not touched."
+    msg "  Check anytime: $PKG_NAME status"
+    release_lock; cleaned=true; rm -rf "$tmp"; trap - EXIT
+    return 0
+}
+
+# ------------------------------------------------------------------- main
+CMD=""; PKG_TARGET=""; WITH_OPENCODE=""; ASSET_NAME=""
+OFFLINE_TARBALL=""; OFFLINE_SHA=""; OFFLINE_VERSION=""
+DRY_RUN=false; FORCE=false; KEEP_LOCAL=false; RELAUNCH=false; QUIET=false
+CHECK_ONLY=false; ROLLBACK_TO=""
+
+[ $# -gt 0 ] || { usage; exit 1; }
+CMD="$1"; shift
+# options may precede the command (e.g. `docxa-opencode --version-cli`)
+case "$CMD" in
+    -h|--help)       usage; exit 0 ;;
+    --version-cli)   printf '%s\n' "$PKG_VERSION"; exit 0 ;;
+esac
+if [ "${CMD#-}" != "$CMD" ]; then set -- "$CMD" "$@"; CMD=""; fi
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check)            CHECK_ONLY=true; shift ;;
+        --dry-run)          DRY_RUN=true; shift ;;
+        --version)          PKG_TARGET="$(normalize_ver "${2:?--version needs a value}")"; shift 2 ;;
+        --force)            FORCE=true; shift ;;
+        --keep-local)       KEEP_LOCAL=true; shift ;;
+        --with-opencode)    WITH_OPENCODE="${2:?--with-opencode needs a value}"; shift 2 ;;
+        --relaunch)         RELAUNCH=true; shift ;;
+        --offline-tarball)  OFFLINE_TARBALL="${2:?--offline-tarball needs a path}"; shift 2 ;;
+        --release-version)  OFFLINE_VERSION="$(normalize_ver "${2:?--release-version needs a value}")"; PKG_TARGET="$OFFLINE_VERSION"; shift 2 ;;
+        --sha256)           OFFLINE_SHA="${2:?--sha256 needs a value}"; shift 2 ;;
+        --to)               ROLLBACK_TO="${2:?--to needs a set id}"; shift 2 ;;
+        --prefix)           PREFIX_DIR="${2:?--prefix needs a directory}"; shift 2
+                            DOCXA_HOME="$PREFIX_DIR/etc/docxa-opencode"
+                            CONF="$DOCXA_HOME/$PKG_NAME.conf"; STATE="$DOCXA_HOME/state.json"
+                            MANAGED="$DOCXA_HOME/managed.sha256"; BACKUP_ROOT="$DOCXA_HOME/backups"
+                            CACHE="${DOCXA_CACHE:-$DOCXA_HOME/cache}"; LOCK="$DOCXA_HOME/.lock" ;;
+        --yes|-y)           shift ;;
+        --quiet|-q)         QUIET=true; DL_QUIET="--silent"; shift ;;
+        --version-cli)      printf '%s\n' "$PKG_VERSION"; exit 0 ;;
+        -h|--help|help)     usage; exit 0 ;;
+        *)                  die 1 "unknown option: $1 (try --help)" ;;
+    esac
+done
+DL_QUIET="${DL_QUIET:-}"
+
+case "$CMD" in
+    status)         status_cmd ;;
+    check)          check_cmd ;;
+    update)         if [ "$CHECK_ONLY" = true ]; then check_cmd; else update_cmd; fi ;;
+    versions|list)  versions_cmd ;;
+    rollback)       rollback_cmd ;;
+    verify)         verify_cmd ;;
+    version)        printf '%s\n' "$PKG_VERSION" ;;
+    *)              die 1 "unknown command: $CMD (try --help)" ;;
+esac

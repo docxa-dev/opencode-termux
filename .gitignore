@@ -8,3 +8,6 @@
 *.bak-*
 *.log
 .opencode-verify/
+
+# Release build output (published as GitHub release assets, never committed)
+dist/

@@ -1,10 +1,77 @@
 # Changelog
 
-All notable changes to this project are documented here. This project follows
-[Semantic Versioning](https://semver.org/) for its own releases and mirrors the upstream OpenCode
-version in the release tag.
+All notable changes to this project are documented here.
 
-## [2.5.1] — 2026-12-16 (multi-version support)
+Two version streams are tracked, and they are deliberately independent:
+
+- **DOCXA package versions** (`pkg-vX.Y.Z`, sections written as `## [X.Y.Z]`) cover this
+  repository's installer, updater, compatibility layer, version manifest and documentation.
+- **OpenCode versions** (upstream `sst/opencode`) are listed in `versions.tsv`. Sections below
+  written as `## OpenCode X.Y.Z` record the work done around a particular OpenCode build, from
+  before the package had its own version number.
+
+## [1.0.0] — 2026-12-16 — DOCXA package
+
+First release of the DOCXA package as a versioned artifact with its own release stream, and the
+GitHub-based update system that goes with it. **Nothing about OpenCode changed in this release**:
+it ships the installer, the updater CLI, the version manifest, the compatibility layer and the
+documentation.
+
+### Added
+
+- **`docxa-opencode`** — the package manager CLI: `status`, `check`, `update`, `versions`,
+  `rollback`, `verify`. It reads the repository's GitHub releases, keeps only `pkg-v*` tags, picks
+  the highest, compares it with what is installed, downloads the matching tarball (resumable),
+  verifies its SHA-256 against the published asset digest, stages and syntax-checks the payload,
+  backs up everything it is about to replace, applies it, records new hashes, and re-verifies.
+  Exit codes: `0` ok, `10` update available, `20` not installed, `1` error, `2` network,
+  `3` lock/verification failure.
+- **Independent versioning.** The package now carries its own version (`VERSION`, `PKG_VERSION`,
+  `pkg-vX.Y.Z` releases), separate from the OpenCode version it installs. A package release no
+  longer has to coincide with an OpenCode release.
+- **`scripts/release.sh`** — builds the package tarball and `SHA256SUMS`, assembles the release
+  notes (package version, compatible OpenCode versions, release date, changelog section, install
+  and update instructions), refuses to reuse an existing tag or release, then tags, pushes and
+  publishes.
+- **`docs/UPDATES.md`** — how updating works: what is updated, what is never touched, how local
+  edits are preserved, interrupted updates, exit codes, offline and pinned updates.
+- **`docs/RELEASING.md`** — maintainer release workflow, version policy and tag conventions.
+- **Per-installation state** — `state.json` (package version, OpenCode version, binary directory,
+  port, whether the launcher is DOCXA-managed), `managed.sha256` (hashes of package files, so
+  local edits are detected before an update overwrites anything), `backups/<timestamp>/` (three
+  most recent kept), `cache/` for downloaded package tarballs.
+- **`install-opencode-termux.sh --cli-only`** — installs only the package files, for adopting an
+  existing OpenCode installation without writing a launcher or touching any binary. A normal
+  install now also installs the package and records its state.
+
+### Changed
+
+- **README.md reorganised** into the documented order: introduction → installation → updating an
+  existing installation → available build versions → what is this → Android bionic and GLIBC →
+  features → architecture → compatibility → troubleshooting → maintainer information. Installation
+  instructions now sit directly after the introduction, and updating has its own section.
+- A package update no longer replaces the OpenCode launcher. It is re-rendered only with
+  `--relaunch`, and only when DOCXA installed it and it has not been modified since.
+- Installing the package no longer implies an OpenCode version change: moving OpenCode is explicit
+  (`--with-opencode`, or the installer's `--version`).
+
+### Verified
+
+- `status`, `check`, `versions`, `update --dry-run` and `verify` on a live Termux prefix and in
+  isolated sandboxes.
+- A real package update end to end: an installation sitting at an older package version downloads
+  the published GitHub release, verifies it, applies it, reports every changed file and verifies
+  the result.
+- Locally edited package files are backed up (or kept, with `--keep-local`) instead of being
+  silently overwritten.
+- Interrupted updates: the in-progress marker is detected by `verify`, `update` re-applies, and
+  `rollback` restores the previous files, manifest and state.
+- Failure paths: unreachable GitHub API (exit 2), tampered tarball (checksum mismatch, nothing
+  written), concurrent update (lock held, exit 3), payload with a broken script (syntax check).
+- The OpenCode installation is unchanged by a package update: launcher and binary hashes identical
+  before and after, `opencode --version` unchanged.
+
+## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode
 **v2.1.4 is untouched and remains the default**; nothing about its payload or install path changed.
@@ -50,7 +117,7 @@ Adds a second installable version and makes versions a data concern, not a code 
 - `--list`, `--dry-run` (default and `--version latest`), the interactive menu, and rejection of an
   invalid version string.
 
-## [2.1.4] — 2026-12-16 (installer automation audit)
+## OpenCode 2.1.4 — 2026-12-16 (installer automation audit)
 
 Audit of the GLIBC handling in `install-opencode-termux.sh` against the intended sequence
 `pkg update` → `pkg install glibc-repo` → `pkg install glibc-runner`, and the fixes that came out of it.
@@ -98,7 +165,7 @@ OpenCode stays at **v2.1.4**; the payload is unchanged.
 - The maintainer's device has since been updated to OpenCode v2.2.6 in the live install; v2.1.4 is
   published here as instructed and remains the version of record for this repository.
 
-## [2.1.4] — 2026-12-16
+## OpenCode 2.1.4 — 2026-12-16 (initial DOCXA release)
 
 Initial DOCXA-maintained release. Publishes the existing OpenCode **v2.1.4** native Termux
 installation from `opencode-termux.zip`, with the GLIBC installation procedure corrected.

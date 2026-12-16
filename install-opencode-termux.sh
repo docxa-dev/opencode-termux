@@ -36,6 +36,8 @@
 #   --skip-glibc        do not touch the GLIBC stack (you promise it is present)
 #   --force             reinstall even if a launcher is already present
 #   --no-verify         skip the post-install version check
+#   --cli-only          install only the DOCXA package files (updater CLI, version
+#                       manifest, docs) and touch neither the launcher nor OpenCode
 #   -h, --help          this text
 
 set -euo pipefail
@@ -57,6 +59,7 @@ BUNDLED_GLIBC="auto"   # auto | true | false(never)
 FORCE="false"
 VERIFY="true"
 DRY_RUN="false"
+CLI_ONLY="false"
 GLIBC_MODE="unknown"
 LIST_ONLY="false"
 V_VER="" V_CHANNEL="" V_LABEL="" V_SUBDIR="" V_PORT="" V_KIND="" V_ASSET="" V_SHA="" V_NOTES=""
@@ -79,6 +82,7 @@ while [ $# -gt 0 ]; do
         --skip-glibc)       SKIP_GLIBC="true"; shift ;;
         --force)            FORCE="true"; shift ;;
         --no-verify)        VERIFY="false"; shift ;;
+        --cli-only)         CLI_ONLY="true"; shift ;;
         -h|--help)          sed -n '/^# Usage:/,/^#   -h/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)                  die "unknown option: $1 (try --help)" ;;
     esac
@@ -120,6 +124,98 @@ download() {  # download <url> <outfile> (progress, resumable)
 }
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# ------------------------------------------------- DOCXA package (updater etc.)
+DOCXA_HOME_DIR="$TARGET_PREFIX/etc/docxa-opencode"
+
+# files the package owns, relative to DOCXA_HOME_DIR
+package_files_list() {
+    cat <<'EOF'
+VERSION
+versions.tsv
+install-opencode-termux.sh
+CHANGELOG.md
+README.md
+launcher/opencode.template
+scripts/verify-install.sh
+scripts/release.sh
+docs/GLIBC.md
+docs/VERSIONS.md
+docs/UPDATES.md
+docs/RELEASING.md
+docs/ORIGINAL-README.md
+EOF
+}
+detect_launcher_version() {
+    local l="$TARGET_PREFIX/bin/opencode"
+    [ -f "$l" ] || { printf ''; return; }
+    sed -n 's/.*OpenCode \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) launcher.*/\1/p' "$l" | head -n1
+}
+detect_launcher_subdir() {
+    local l="$TARGET_PREFIX/bin/opencode"
+    [ -f "$l" ] || { printf ''; return; }
+    sed -n 's|.*lib/\(opencode-[0-9][0-9]*\)/opencode.*|\1|p' "$l" | head -n1
+}
+detect_launcher_port() {
+    local l="$TARGET_PREFIX/bin/opencode"
+    [ -f "$l" ] || { printf ''; return; }
+    sed -n 's/.*OPENCODE_PORT:-\([0-9][0-9]*\).*/\1/p' "$l" | head -n1
+}
+
+# install_package <opencode-version> <bin-subdir> <port> <launcher-managed>
+# Installs the DOCXA package files, records their hashes and writes state.json.
+# It never writes the launcher or any OpenCode binary.
+install_package() {
+    local ocver="$1" subdir="$2" port="$3" managed="$4"
+    local pkgver f src
+    pkgver="$(head -n1 "$SCRIPT_DIR/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$pkgver" ] || die "VERSION file missing next to the installer — is the repository complete?"
+    [ -f "$SCRIPT_DIR/docxa-opencode" ] || die "docxa-opencode CLI missing next to the installer"
+
+    mkdir -p "$DOCXA_HOME_DIR/launcher" "$DOCXA_HOME_DIR/scripts" "$DOCXA_HOME_DIR/docs" "$TARGET_PREFIX/bin"
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        src="$SCRIPT_DIR/$f"
+        if [ -f "$src" ]; then
+            mkdir -p "$DOCXA_HOME_DIR/$(dirname "$f")"
+            case "$f" in
+                *.sh) install -m 0755 "$src" "$DOCXA_HOME_DIR/$f" ;;
+                *)    install -m 0644 "$src" "$DOCXA_HOME_DIR/$f" ;;
+            esac
+        else
+            warn "package file not in the repository, skipped: $f"
+        fi
+    done < <(package_files_list)
+    install -m 0755 "$SCRIPT_DIR/docxa-opencode" "$TARGET_PREFIX/bin/docxa-opencode" \
+        || die "could not install the docxa-opencode CLI"
+    ok "package $pkgver -> $DOCXA_HOME_DIR"
+
+    : >"$DOCXA_HOME_DIR/managed.sha256"
+    while IFS= read -r f; do
+        [ -f "$DOCXA_HOME_DIR/$f" ] && printf '%s  %s\n' "$(sha256_of "$DOCXA_HOME_DIR/$f")" "$f" >>"$DOCXA_HOME_DIR/managed.sha256"
+    done < <(package_files_list)
+
+    local lhash=""
+    [ -f "$TARGET_PREFIX/bin/opencode" ] && lhash="$(sha256_of "$TARGET_PREFIX/bin/opencode")"
+    cat >"$DOCXA_HOME_DIR/state.json" <<JSON
+{
+  "docxa_package_version": "$pkgver",
+  "opencode_version": "$ocver",
+  "bin_subdir": "$subdir",
+  "port": "$port",
+  "launcher_managed": $managed,
+  "launcher_sha256": "$lhash",
+  "prefix": "$TARGET_PREFIX",
+  "installed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "last_check": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "update_in_progress": "",
+  "last_updated_from": ""
+}
+JSON
+    ok "state recorded (OpenCode: ${ocver:-unknown}, launcher managed: $managed)"
+    ok "updater installed: $TARGET_PREFIX/bin/docxa-opencode"
+}
+
 STAGE="$(mktemp -d)"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
@@ -159,6 +255,26 @@ fi
 command -v pkg    >/dev/null 2>&1 || die "'pkg' not found — is this really Termux?"
 command -v dpkg   >/dev/null 2>&1 || die "'dpkg' not found — is this really Termux?"
 ok "package manager present: pkg + dpkg"
+
+# ------------------------------------------- package-only mode (--cli-only)
+if [ "$CLI_ONLY" = "true" ]; then
+    msg "[2/2] DOCXA package files"
+    L_VER="$(detect_launcher_version)"; L_SUB="$(detect_launcher_subdir)"; L_PORT="$(detect_launcher_port)"
+    if [ -n "$L_VER" ]; then
+        ok "existing launcher: OpenCode v$L_VER (lib/$L_SUB, port ${L_PORT:-?})"
+        install_package "$L_VER" "$L_SUB" "$L_PORT" "true"
+    elif [ -f "$TARGET_PREFIX/bin/opencode" ]; then
+        ok "existing launcher is not DOCXA-managed — it will be left exactly as it is"
+        install_package "" "$L_SUB" "$L_PORT" "false"
+    else
+        install_package "" "" "" "false"
+    fi
+    msg ""
+    msg "✅ DOCXA package $(head -n1 "$SCRIPT_DIR/VERSION" | tr -d '[:space:]') installed (package files only)."
+    msg "   No launcher and no OpenCode binary was written or modified."
+    msg "   Update later with: $TARGET_PREFIX/bin/docxa-opencode update"
+    exit 0
+fi
 
 # ================================================================ version
 msg "[2/6] Version"
@@ -393,6 +509,7 @@ if [ "$DRY_RUN" = "true" ]; then
     msg ""
     msg "Dry run complete — nothing was installed or modified."
     msg "Would install: OpenCode v$V_VER -> $TARGET_PREFIX/lib/$V_SUBDIR/"
+    msg "Would install: the DOCXA package (updater CLI, manifest, docs) -> $DOCXA_HOME_DIR/ and $TARGET_PREFIX/bin/docxa-opencode"
     [ -e "$TARGET_PREFIX/bin/opencode" ] && msg "Existing launcher: $TARGET_PREFIX/bin/opencode" \
         || msg "Existing launcher: none (a real run would install it)"
     exit 0
@@ -502,11 +619,17 @@ else
 fi
 
 msg ""
+msg "DOCXA package (updater, version manifest, docs, compatibility layer)"
+install_package "$V_VER" "$V_SUBDIR" "$V_PORT" "true"
+
+msg ""
 msg "✅ OpenCode v$V_VER installed."
 msg "   GLIBC:   $GLIBC_MODE"
 msg "   Source:  $([ "$V_KIND" = repo-release ] && echo "this repository's release asset" || echo "official $UPSTREAM_REPO release")"
 msg "   Launch:  $TARGET_PREFIX/bin/opencode"
 msg "   Check:   opencode --version"
+msg "   Update:  docxa-opencode update    (updates this package, not OpenCode)"
+msg "   Status:  docxa-opencode status"
 msg ""
 msg "Installed versions under $TARGET_PREFIX/lib/:"
 for d in "$TARGET_PREFIX"/lib/opencode-*; do
