@@ -4,6 +4,54 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/) for its own releases and mirrors the upstream OpenCode
 version in the release tag.
 
+## [2.1.4] — 2026-12-16 (installer automation audit)
+
+Audit of the GLIBC handling in `install-opencode-termux.sh` against the intended sequence
+`pkg update` → `pkg install glibc-repo` → `pkg install glibc-runner`, and the fixes that came out of it.
+OpenCode stays at **v2.1.4**; the payload is unchanged.
+
+### Fixed
+
+- **`pkg update` was never run.** The installer went straight to `pkg install glibc-repo`, which can
+  fail on a stale index. It now refreshes the index first (bounded retry, non-fatal on mirror failure).
+- **Availability was never checked.** It now verifies `glibc-repo` is resolvable in the index, and that
+  `glibc` becomes resolvable after `glibc-repo` is installed, refreshing once more instead of assuming.
+- **Verification was only "does the loader file exist".** Now the `glibc` package, the loader
+  `$PREFIX/glibc/bin/ld.so` **and** `$PREFIX/glibc/lib/libc.so.6` are all checked, plus the
+  `glibc-runner` command.
+- **Failures were swallowed.** A failed dependency used to fall through to the bundled runtime with a
+  one-line warning. Failure reasons are now explicit, each step reports its own outcome, and a new
+  `--no-bundled-glibc` flag makes the installer stop with a non-zero exit instead of falling back.
+- **No repair for an interrupted install.** A half-populated `$PREFIX/glibc` (loader without libraries)
+  is now detected as `incomplete` and repaired rather than reported as "present".
+- **Architecture mismatch was only a warning.** It is now fatal — an aarch64 payload on a non-aarch64
+  device cannot work, and installing it silently was misleading.
+- Missing `pkg`/`dpkg` is now a hard error, and running as root is called out (native Termux packages
+  belong to the normal Termux user).
+
+### Added
+
+- `--dry-run` — audits the Termux environment and the complete GLIBC state and changes nothing.
+  Safe to run on a working installation; also used as the first diagnostic in the README.
+- `--no-bundled-glibc` — forbid the payload fallback, fail instead of silently switching runtimes.
+- Per-step progress output (`· 1. pkg update` … `· 6. verify`) and a final summary line
+  `GLIBC: already present | packages | bundled | skipped`.
+
+### Verified
+
+- Simulated clean-Termux runs with a shimmed package manager (5 cases: clean install, packages already
+  registered, glibc already on disk, `glibc-repo` install failure, index-update failure) plus the
+  forbidden-fallback failure case. Recorded command sequences confirm ordering and skip behaviour.
+- Real end-to-end installs in isolated prefixes with the real 237 MB payload: GLIBC-present path,
+  bundled path, launcher launch, `opencode --version` → v2.1.4.
+- `--dry-run` against the live Termux prefix: correctly reports `GLIBC: already present`, installs
+  nothing.
+
+### Notes
+
+- The maintainer's device has since been updated to OpenCode v2.2.6 in the live install; v2.1.4 is
+  published here as instructed and remains the version of record for this repository.
+
 ## [2.1.4] — 2026-12-16
 
 Initial DOCXA-maintained release. Publishes the existing OpenCode **v2.1.4** native Termux

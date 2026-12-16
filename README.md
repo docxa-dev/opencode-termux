@@ -124,15 +124,39 @@ glibc          2.44     (from termux-glibc, dependency of glibc-runner)
 loader: $PREFIX/glibc/bin/ld.so
 ```
 
-The `install-opencode-termux.sh` script in this repo performs these steps for you and verifies the
-result. Full detail, verification commands and troubleshooting: [`docs/GLIBC.md`](docs/GLIBC.md).
+### Is it automated? Yes.
+
+`install-opencode-termux.sh` performs that three-command sequence itself. **On a normal native Termux
+install you do not need to run any GLIBC command by hand first.** The manual commands below are an
+offline fallback, not a prerequisite. Full detail, verification commands and troubleshooting:
+[`docs/GLIBC.md`](docs/GLIBC.md).
 
 **Do not add the glibc repository by hand** — `glibc-repo` is the supported way; a hand-written
 `sources.list` entry skips the `apt update` and leaves apt with a stale package index.
 
 ## Installation
 
-### One command
+### Do I have to install GLIBC manually first?
+
+**No.** On a native Termux installation, running `bash install-opencode-termux.sh` is sufficient. The
+installer installs `glibc-repo` and `glibc-runner` itself, verifies the loader, and only then installs
+OpenCode. You do **not** need to run `pkg update`, `pkg install glibc-repo` or
+`pkg install glibc-runner` beforehand.
+
+Manual GLIBC installation is needed only when:
+
+- the device is **offline** and the payload must supply the runtime (`--bundled-glibc`), or
+- you install to a **custom prefix** (`--prefix DIR`), or
+- you deliberately want the packages managed by hand, or
+- an administrator/policy forbids the installer from touching the package manager.
+
+Want to know the state of your system before changing anything?
+
+```bash
+bash install-opencode-termux.sh --dry-run     # audits only; installs and modifies nothing
+```
+
+### Method A — automatic (recommended)
 
 ```bash
 git clone https://github.com/docxa-dev/opencode-termux.git
@@ -140,28 +164,42 @@ cd opencode-termux
 bash install-opencode-termux.sh
 ```
 
-The installer:
+What the installer does automatically, in order:
 
-1. verifies it is running on native Termux (aarch64, not proot),
-2. establishes the GLIBC stack using the corrected procedure above (`--skip-glibc` to skip),
-3. **backs up** any existing `$PREFIX/bin/opencode` before touching it,
-4. installs the launcher and the v2.1.4 binary,
-5. runs `opencode --version` and checks it reports **v2.1.4**.
+1. checks it is on **native Termux** (aarch64, not proot, `pkg`+`dpkg` present, not run as root);
+2. runs **`pkg update`** (bounded retry; a mirror failure is reported and it continues on the existing index);
+3. checks whether **`glibc-repo` is available** in the index and refreshes once more if not;
+4. installs **`glibc-repo`** — unless already installed, in which case it is skipped;
+5. completes the **repository index update** the GLIBC repo needs (checks `glibc` is resolvable);
+6. installs **`glibc-runner`** — unless already installed (`glibc` arrives as its dependency);
+7. **verifies** the `glibc` package, the loader `$PREFIX/glibc/bin/ld.so` and the `glibc-runner` command;
+8. **backs up** an existing `$PREFIX/bin/opencode` before replacing it;
+9. installs the launcher and the OpenCode **v2.1.4** binary;
+10. runs `opencode --version` and asserts it reports **v2.1.4**, then prints a success/failure summary.
 
-Useful flags: `--prefix DIR` (install elsewhere — handy for testing), `--force`,
-`--skip-glibc`, `--bundled-glibc`, `--tarball PATH`, `--no-verify`.
+If a required dependency cannot be installed, the installer says so explicitly. It then either uses
+the glibc runtime bundled in the payload (clearly announced, `GLIBC: bundled`) or, with
+`--no-bundled-glibc`, stops with a non-zero exit code. It never continues silently past a failed
+dependency, and it never writes over system libraries or needs root.
 
-### Manual install
+Flags: `--dry-run`, `--prefix DIR`, `--tarball PATH`, `--bundled-glibc`, `--no-bundled-glibc`,
+`--skip-glibc`, `--force`, `--no-verify`.
+
+### Method B — manual GLIBC setup, then the installer
+
+Only needed in the cases listed above. This is the same work the installer automates:
 
 ```bash
-# 1. Correct GLIBC prerequisites (see above)
-pkg update && pkg install glibc-repo && pkg install glibc-runner
+pkg update
+pkg install glibc-repo      # enables the Termux GLIBC repo; its postinst runs apt update
+pkg install glibc-runner    # pulls in `glibc` + the loader as dependencies
 
-# 2. Extract the payload over $PREFIX
+# then either run the installer knowing GLIBC is ready…
+bash install-opencode-termux.sh --skip-glibc
+
+# …or install the payload by hand
 tar -xzf opencode-termux-backup-*.tar.gz -C "$PREFIX"
-
-# 3. Check it
-opencode --version      # expect: opencode v2.1.4
+opencode --version          # expect: opencode v2.1.4
 ```
 
 The payload installs to:
@@ -241,13 +279,24 @@ OpenCode v2.1.4 runs correctly **alongside a Hermes Agent ("Hermes Code") instal
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `E: Unable to locate package glibc` / `glibc-runner` | GLIBC repo not enabled | `pkg install glibc-repo && pkg update`, then retry |
+| `E: Unable to locate package glibc` / `glibc-runner` | GLIBC repo not enabled | let the installer do it (`pkg install glibc-repo && pkg update`, then retry) |
 | `cannot execute: required file not found` | binary run without the glibc loader (`PT_INTERP` missing) | run `opencode` (the launcher), not the raw binary |
 | `libc.so: invalid ELF header` | `LD_PRELOAD` (termux-exec) leaked into a glibc process | `unset LD_PRELOAD` before invoking the loader |
 | `Server process exited with code 127` | OpenCode's service re-exec resolved to `ld.so` | use the launcher, which pre-starts the service |
+| `pkg update failed (network or mirror problem)` | mirror unreachable | installer warns and continues on the existing index; if the index is stale: `termux-change-repo` then `pkg update` |
+| `glibc-repo is not available from any enabled repository` | GLIBC repo unreachable / index stale | `pkg update` and retry; or accept the bundled runtime (which the installer announces) |
+| Installer exits non-zero: `GLIBC setup failed … --no-bundled-glibc` | a required dependency failed and the fallback was forbidden | fix the package problem, or drop `--no-bundled-glibc` |
+| Summary prints `GLIBC: bundled` | packages unavailable, so the payload's runtime was used | expected offline; later `pkg install glibc-repo glibc-runner` to move onto packages |
+| glibc detected but loader/`libc.so.6` missing (interrupted install) | previous install was interrupted | re-run the installer — it detects the broken state and repairs it via packages or the bundled runtime |
 | `opencode: command not found` | not installed / `$PREFIX/bin` not in `PATH` | re-run the installer; check `echo $PATH` |
 | Wrong version printed | an older/newer payload is installed elsewhere | `opencode --version`; re-install with `--force` |
 | Service unresponsive | stale service process | `opencode service stop` then re-run |
+
+Not sure what state your GLIBC is in? Audit before changing anything:
+
+```bash
+bash install-opencode-termux.sh --dry-run
+```
 
 Diagnostics:
 

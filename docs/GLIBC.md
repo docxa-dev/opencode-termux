@@ -53,6 +53,11 @@ pkg install glibc-repo
 pkg install glibc-runner
 ```
 
+**This sequence is what `install-opencode-termux.sh` performs automatically** on a native Termux
+prefix — you do not have to run it by hand. `bash install-opencode-termux.sh --dry-run` reports the
+current state without changing anything. The steps below are what the installer does under the hood
+(and what to do manually if you install to a custom prefix or are offline).
+
 Step by step, and why:
 
 1. **`pkg install glibc-repo`** — available in `termux-main`. It installs
@@ -150,6 +155,8 @@ LD_PRELOAD= $PREFIX/glibc/bin/ld.so --library-path $PREFIX/glibc/lib --list ./op
 ```
 
 `bash scripts/verify-install.sh` runs the checks relevant to this repository.
+`bash install-opencode-termux.sh --dry-run` runs the installer's own environment + GLIBC audit and
+changes nothing — the quickest way to see whether the three packages and the loader are in place.
 
 ## 7. When you do not need any of this
 
