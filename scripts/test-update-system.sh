@@ -321,15 +321,19 @@ else
 fi
 
 hdr "15b. the bundled fallback explains an unusable payload"
-G2="$S/bundled-bad"; rm -rf "$G2"; mkdir -p "$G2/bin" "$G2/home/.cache/opencode-termux"
+# Run the copy on its own, so no payload can be found next to the script: the only
+# candidate left is the damaged one in the cache.
+G2="$S/bundled-bad"; rm -rf "$G2"; mkdir -p "$G2/bin" "$G2/home" "$G2/home/.cache/opencode-termux"
+cp "$REPO/install-opencode-termux.sh" "$G2/home/install-opencode-termux.sh"
 head -c 4096 /dev/urandom >"$G2/home/.cache/opencode-termux/opencode-termux-backup-20261102-152451.tar.gz"
-out="$(HOME="$G2/home" bash "$REPO/install-opencode-termux.sh" --prefix "$G2" --version 2.1.4 \
-        </dev/null 2>&1)"; rc=$?
+out="$(cd "$G2/home" && HOME="$G2/home" bash ./install-opencode-termux.sh --prefix "$G2" \
+        --version 2.1.4 </dev/null 2>&1)"; rc=$?
 chk "refuses to install" 1 "$rc"
 chk_has "names the unusable payload"   "not a complete gzip archive" "$out"
 chk_has "says how to recover"          "Delete it and re-run"        "$out"
 chk_not_has "no mystery message"       "bundled runtime requested but no repo-release payload" "$out"
-chk "nothing was installed" "" "$(find "$G2" -mindepth 1 ! -name bin ! -name home)"
+chk "no package files were installed" "no" "$([ -d "$G2/etc" ] && echo yes || echo no)"
+chk "no OpenCode was installed"       "no" "$([ -d "$G2/lib" ] && echo yes || echo no)"
 
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"

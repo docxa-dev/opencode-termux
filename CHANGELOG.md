@@ -219,6 +219,18 @@ Input validation and error messages for explicit versions.
   only stopped at `## [`, so every release published since 2.5.1 carried the whole rest of the
   changelog — including sections for older versions — in its notes.
 
+## [1.1.3] — 2026-12-16 — DOCXA package
+
+Test robustness only. No runtime change from 1.1.2.
+
+### Fixed
+
+- Case 15b of `scripts/test-update-system.sh` assumed no payload could be found next to the script.
+  A payload left in the repository directory (the old code downloaded payloads there) was picked up
+  instead of the deliberately damaged cached one, so the case installed for real and failed four
+  assertions. It now runs the installer from its own directory, where the only candidate is the
+  damaged file, and asserts that no package files and no OpenCode were installed.
+
 ## [1.1.2] — 2026-12-16 — DOCXA package
 
 Custom prefixes without a GLIBC runtime now install instead of stopping.
