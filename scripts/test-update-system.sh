@@ -255,6 +255,40 @@ run_bad "update, nothing installed"  20 "not installed"  update --prefix "$B"
 run_bad "rollback, nothing installed" 20 "not installed" rollback --prefix "$B"
 chk "nothing was created" "" "$(find "$B" -mindepth 1 ! -name bin)"
 
+# ======================================== 13. installer detects an existing install
+hdr "13. the installer detects an existing installation instead of reinstalling"
+D="$S/detect"; mkdir -p "$D/bin"; ln -sfn "$PREFIX/glibc" "$D/glibc"
+"$CLI_SRC" update --prefix "$D" --version 1.0.0 >"$S/13a.log" 2>&1     # pretend an older package
+chk "sandbox primed with package 1.0.0" 0 $?
+before="$(h "$D/bin/docxa-opencode")"
+out="$(bash "$REPO/install-opencode-termux.sh" --prefix "$D" </dev/null 2>&1)"; rc=$?
+chk "installer exit" 0 "$rc"
+chk_has "installer reported the existing installation" "Existing installation detected" "$out"
+chk_has "installer found the update"                   "An update is available"          "$out"
+chk_has "installer did not update without a terminal"  "not updating"                   "$out"
+chk "nothing was installed or changed" "$before" "$(h "$D/bin/docxa-opencode")"
+chk "still the old package version" "1.0.0" "$(field "$D/etc/docxa-opencode/state.json" docxa_package_version)"
+
+# ======================================== 14. standalone bootstrap (direct curl)
+hdr "14. a lone install-opencode-termux.sh bootstraps the repository"
+LONE="$S/lone"; rm -rf "$LONE"; mkdir -p "$LONE/home"
+cp "$REPO/install-opencode-termux.sh" "$LONE/install-opencode-termux.sh"   # as downloaded by curl
+chk "only one file is present" "1" "$(ls -A "$LONE/home" 2>/dev/null | wc -l | tr -d ' ')"
+out="$(cd "$LONE/home" && HOME="$LONE/home" bash "$LONE/install-opencode-termux.sh" \
+        --prefix "$S/lone/sbx" --cli-only </dev/null 2>&1)"; rc=$?
+chk "standalone install exit" 0 "$rc"
+chk_has "it said the repository was missing" "downloaded on its own" "$out"
+chk_has "it fetched the repository"          "repository ready"      "$out"
+chk "package installed from the fetched copy" yes \
+    "$([ -f "$S/lone/sbx/etc/docxa-opencode/VERSION" ] && echo yes || echo no)"
+chk "updater CLI installed" yes \
+    "$([ -x "$S/lone/sbx/bin/docxa-opencode" ] && echo yes || echo no)"
+chk "repository cached for next time" yes \
+    "$([ -f "$S/lone/sbx/var/lib/docxa-opencode/src/versions.tsv" ] && echo yes || echo no)"
+out="$(cd "$LONE/home" && HOME="$LONE/home" bash "$LONE/install-opencode-termux.sh" \
+        --prefix "$S/lone/sbx2" --cli-only </dev/null 2>&1)"
+chk_has "second run reuses the cache (no second download)" "no download needed" "$out"
+
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && printf 'RESULT: all checks passed\n' || printf 'RESULT: %s failure(s)\n' "$FAIL"

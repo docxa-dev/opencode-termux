@@ -404,7 +404,10 @@ docxa_cli_path() {
 update_offer() {   # shared by the installer and --update
     local cli="$1" out rc latest
     step "asking GitHub for the newest published DOCXA package release"
-    out="$(env -u LD_PRELOAD "$cli" check 2>&1)"; rc=$?
+    # NOTE: a failing command substitution in a plain assignment aborts the script
+    # under `set -e`, so capture the status through an OR list.
+    rc=0
+    out="$(env -u LD_PRELOAD "$cli" check --prefix "$TARGET_PREFIX" 2>&1)" || rc=$?
     latest="$(printf '%s' "$out" | sed -n 's/.*latest published: \([0-9][0-9.]*\).*/\1/p' | head -n1)"
     [ -n "$latest" ] || latest="$(printf '%s' "$out" | sed -n 's/.*→ \([0-9][0-9.]*\).*/\1/p' | head -n1)"
     case "$rc" in
@@ -414,7 +417,7 @@ update_offer() {   # shared by the installer and --update
             msg ""
             msg "  installed package version:        $PKG_NOW"
             msg "  latest available package version: ${latest:-$PKG_NOW}"
-            msg "  installed OpenCode version:       ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+            msg "  installed OpenCode version:       $OC_DISPLAY"
             msg ""
             msg "Nothing was reinstalled and nothing was overwritten."
             msg "  Change OpenCode version:  bash install-opencode-termux.sh --version <x.y.z>"
@@ -426,7 +429,7 @@ update_offer() {   # shared by the installer and --update
             msg ""
             msg "  installed package version:        $PKG_NOW"
             msg "  latest available package version: ${latest:-?}"
-            msg "  installed OpenCode version:       ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+            msg "  installed OpenCode version:       $OC_DISPLAY"
             msg ""
             msg "Only DOCXA package files (installer, updater, docs, compatibility layer) are updated."
             msg "Your OpenCode build, its binary and your configuration are left exactly as they are."
@@ -477,7 +480,9 @@ update_offer() {   # shared by the installer and --update
 
 PKG_NOW="$(installed_package_version)"
 OC_NOW=""
-[ -n "$PKG_NOW" ] && OC_NOW="$(installed_opencode_version)"
+[ -n "$PKG_NOW" ] && OC_NOW="$(installed_opencode_version)" || true
+OC_DISPLAY="${OC_NOW:+v$OC_NOW}"
+[ -n "$OC_DISPLAY" ] || OC_DISPLAY="unknown"
 DOCXA_CLI="$(docxa_cli_path)"
 
 if [ "$UPDATE_ONLY" = "true" ] && [ -z "$PKG_NOW" ]; then
@@ -487,7 +492,7 @@ fi
 
 if [ -n "$PKG_NOW" ]; then
     msg "Existing installation detected in $TARGET_PREFIX"
-    msg "  DOCXA package: ${PKG_NOW}    OpenCode: ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+    msg "  DOCXA package: ${PKG_NOW}    OpenCode: $OC_DISPLAY"
     msg ""
     if [ "$UPDATE_ONLY" = "true" ]; then
         [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only"

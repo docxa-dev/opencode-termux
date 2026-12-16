@@ -248,6 +248,21 @@ installations and offers DOCXA package updates.
   it says the check failed and never claims you are up to date. Non-interactive stdin → it prints the
   command instead of auto-updating.
 - New flags: `--update`, `--reinstall`, `--no-update-check`, `--yes`.
+- `scripts/test-update-system.sh` cases 13 and 14 cover the installer path: an existing installation
+  is detected and left untouched when stdin is not a terminal, and a lone downloaded
+  `install-opencode-termux.sh` bootstraps the repository, installs the package and reuses its cached
+  copy on the next run.
+
+### Fixed
+
+- The installer's update check ran `docxa-opencode check` **without** `--prefix`, so with `--prefix`
+  it inspected the ambient `$PREFIX` instead of the target and reported "up to date" from the wrong
+  installation. It now passes the target prefix through.
+- The update check result was read with `out="$(…)"` under `set -e`, so the CLI's exit 10 for
+  "update available" killed the script before it could print the offer. The status is now captured
+  through an OR list.
+- The OpenCode version was printed as `v2.5.12.5.1` — `${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}`
+  expands to both branches when the value is set. One `OC_DISPLAY` variable is now used throughout.
 
 ### Changed
 
