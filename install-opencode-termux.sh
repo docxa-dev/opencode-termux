@@ -38,11 +38,13 @@
 #   --no-verify         skip the post-install version check
 #   --cli-only          install only the DOCXA package files (updater CLI, version
 #                       manifest, docs) and touch neither the launcher nor OpenCode
-#   --update            existing install: check GitHub and apply a DOCXA package
-#                       update, then exit (does not touch OpenCode)
+#   --update            existing install: check both streams and apply them without
+#                       prompting (DOCXA package, then OpenCode if one is offered)
 #   --reinstall         existing install: deliberately reinstall/repair instead of
 #                       offering an update (combine with --version to change build)
 #   --no-update-check   existing install: do not contact GitHub at all
+#   --no-opencode       existing install: do not check or offer OpenCode updates
+#                       (the DOCXA package check still runs)
 #   --yes               answer yes to prompts (for non-interactive runs)
 #   -h, --help          this text
 #
@@ -74,6 +76,7 @@ DRY_RUN="false"
 CLI_ONLY="false"
 UPDATE_ONLY="false"
 REINSTALL="false"
+NO_OPENCODE="false"
 UPDATE_CHECK="true"
 ASSUME_YES="false"
 GLIBC_MODE="unknown"
@@ -101,6 +104,7 @@ while [ $# -gt 0 ]; do
         --no-verify)        VERIFY="false"; shift ;;
         --cli-only)         CLI_ONLY="true"; shift ;;
         --update)           UPDATE_ONLY="true"; shift ;;
+        --no-opencode)      NO_OPENCODE="true"; shift ;;
         --reinstall)        REINSTALL="true"; shift ;;
         --no-update-check)  UPDATE_CHECK="false"; shift ;;
         --yes|-y)           ASSUME_YES="true"; shift ;;
@@ -133,7 +137,12 @@ bootstrap_repository() {
         die "the standalone bootstrap already ran once, but the repository is still incomplete (missing:$missing)
   Download a complete copy instead:  git clone https://github.com/$REPO_SLUG.git && cd opencode-termux && bash install-opencode-termux.sh"
     fi
-    msg "This script was downloaded on its own, so the rest of the repository is not here."
+    if [ -f "$SCRIPT_DIR/VERSION" ] && [ -f "$SCRIPT_DIR/install-opencode-termux.sh" ]; then
+        warn "the copy of the package in $SCRIPT_DIR is incomplete (missing:$missing)"
+        warn "the PUBLISHED version is fetched below instead of the files on disk"
+    else
+        msg "This script was downloaded on its own, so the rest of the repository is not here."
+    fi
     msg "Missing:$missing"
     msg ""
     local src="" use_cache="false"
@@ -239,6 +248,7 @@ package_files_list() {
     cat <<'EOF'
 VERSION
 versions.tsv
+docxa-opencode
 install-opencode-termux.sh
 CHANGELOG.md
 README.md
@@ -384,6 +394,116 @@ installed_package_version() {
     fi
 }
 
+ver_gt() {  # ver_gt A B -> true when A is newer than B
+    local -a a b; local i x y
+    IFS='.' read -r -a a <<<"${1#v}"
+    IFS='.' read -r -a b <<<"${2#v}"
+    for i in 0 1 2; do
+        x="${a[$i]:-0}"; y="${b[$i]:-0}"
+        case "$x$y" in *[!0-9]*) return 1 ;; esac
+        [ "$x" -gt "$y" ] && return 0
+        [ "$x" -lt "$y" ] && return 1
+    done
+    return 1
+}
+
+ask() {  # ask <question> -> 0 = yes. Never answers yes without a human, unless --yes.
+    if [ "$ASSUME_YES" = "true" ]; then
+        printf '  %s [Y/n] yes (--yes)\n' "$1"
+        return 0
+    fi
+    if [ -t 0 ]; then
+        printf '  %s [Y/n] ' "$1"
+        local a; read -r a || a=""
+        case "$a" in ""|y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+    fi
+    msg "  $1 [Y/n] — stdin is not a terminal, so nothing was applied"
+    return 1
+}
+
+# ------------------------------------------------- OpenCode stream (versions.tsv)
+oc_manifest_latest() {  # newest non-prerelease build listed in versions.tsv
+    local ver chan rest best=""
+    while IFS=$'\t' read -r ver chan rest; do
+        [ -n "$ver" ] || continue
+        case "$chan" in *pre*|*beta*|*rc*) continue ;; esac
+        if [ -z "$best" ] || ver_gt "$ver" "$best"; then best="$ver"; fi
+    done < <(manifest_rows)
+    printf '%s' "$best"
+}
+oc_label_for() { manifest_rows | awk -F'\t' -v v="$1" '$1==v {print $3; exit}'; }
+oc_local_builds() {  # every OpenCode build present on this device, newest first
+    local d
+    for d in "$TARGET_PREFIX"/lib/opencode-[0-9]*; do
+        [ -x "$d/opencode" ] && basename "$d"
+    done | sort -Vr
+}
+oc_dir_version() {  # ask a build on disk what version it is (authoritative)
+    [ -x "$GLIBC_LD" ] || return 1
+    env -u LD_PRELOAD TMPDIR="${TMPDIR:-$TARGET_PREFIX/tmp}" \
+        "$GLIBC_LD" --library-path "$GLIBC_LIB" "$1/opencode" --version 2>/dev/null \
+        | sed -n 's/.*v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1
+}
+
+# Both streams, reported side by side. The DOCXA package version and the OpenCode
+# version are independent: a current package says nothing about OpenCode.
+package_check() {  # sets PKG_RC (0 up to date / 10 update / 2 offline / 99 unknown) and PKG_LATEST
+    local cli="$1" out rc latest
+    step "asking GitHub for the newest published DOCXA package release"
+    # NOTE: a failing command substitution in a plain assignment aborts the script
+    # under `set -e`, so capture the status through an OR list.
+    #
+    # The CLI exits 10 when *either* stream has an update, so the package stream is
+    # read from its own line instead of from the exit code — that also keeps this
+    # working with an older CLI in the prefix, which only knows about packages.
+    rc=0
+    out="$(env -u LD_PRELOAD "$cli" check --prefix "$TARGET_PREFIX" 2>&1)" || rc=$?
+    latest="$(printf '%s' "$out" | sed -n 's/.*latest published: \([0-9][0-9.]*\).*/\1/p' | head -n1)"
+    [ -n "$latest" ] || latest="$(printf '%s' "$out" | sed -n 's/.*DOCXA package [0-9.]* → \([0-9][0-9.]*\).*/\1/p' | head -n1)"
+    PKG_LATEST="$latest"
+    if printf '%s' "$out" | grep -q 'update available: DOCXA package'; then
+        PKG_RC=10
+        msg "DOCXA package update available: $PKG_NOW → ${latest:-?}"
+    elif printf '%s' "$out" | grep -q 'up to date: DOCXA package'; then
+        PKG_RC=0
+        ok "DOCXA package: v$PKG_NOW is the newest published release (${latest:-$PKG_NOW})"
+    elif [ "$rc" = 2 ] || printf '%s' "$out" | grep -q 'could not reach GitHub'; then
+        PKG_RC=2
+        warn "cannot reach GitHub — package status unknown (this does NOT mean you are up to date)"
+    else
+        PKG_RC=99
+        warn "could not determine the package status (exit $rc)"
+        printf '%s\n' "$out" | sed 's/^/  /'
+    fi
+    return 0
+}
+
+opencode_check() {  # sets OC_AVAIL (true|false), OC_LATEST, OC_LATEST_LABEL
+    local label
+    OC_LATEST="$(oc_manifest_latest)"
+    OC_LATEST_LABEL=""; [ -n "$OC_LATEST" ] && OC_LATEST_LABEL="$(oc_label_for "$OC_LATEST")"
+    OC_AVAIL="false"
+    msg ""
+    if [ -z "$OC_LATEST" ]; then
+        warn "no compatible OpenCode build found in versions.tsv ($MANIFEST)"
+        return 0
+    fi
+    if [ -z "$OC_DISPLAY" ] || [ "$OC_DISPLAY" = "unknown" ]; then
+        msg "OpenCode: not installed (no launcher at $TARGET_PREFIX/bin/opencode)"
+        msg "  available build: v$OC_LATEST ($OC_LATEST_LABEL)"
+        OC_AVAIL="true"
+        return 0
+    fi
+    if ver_gt "$OC_LATEST" "$OC_NOW"; then
+        msg "OpenCode update available: v$OC_NOW → v$OC_LATEST  ($OC_LATEST_LABEL)"
+        OC_AVAIL="true"
+    else
+        ok "OpenCode is already running the latest compatible version (v$OC_NOW)"
+    fi
+    [ -n "$(oc_local_builds)" ] && step "builds installed here: $(oc_local_builds | tr '\n' ' ')"
+    return 0
+}
+
 installed_opencode_version() {
     local st="$TARGET_PREFIX/etc/docxa-opencode/state.json" v
     if [ -f "$st" ]; then
@@ -401,114 +521,90 @@ docxa_cli_path() {
     fi
 }
 
-update_offer() {   # shared by the installer and --update
-    local cli="$1" out rc latest
-    step "asking GitHub for the newest published DOCXA package release"
-    # NOTE: a failing command substitution in a plain assignment aborts the script
-    # under `set -e`, so capture the status through an OR list.
-    rc=0
-    out="$(env -u LD_PRELOAD "$cli" check --prefix "$TARGET_PREFIX" 2>&1)" || rc=$?
-    latest="$(printf '%s' "$out" | sed -n 's/.*latest published: \([0-9][0-9.]*\).*/\1/p' | head -n1)"
-    [ -n "$latest" ] || latest="$(printf '%s' "$out" | sed -n 's/.*→ \([0-9][0-9.]*\).*/\1/p' | head -n1)"
-    case "$rc" in
-        0)
-            msg ""
-            msg "DOCXA OpenCode Termux is already up to date."
-            msg ""
-            msg "  installed package version:        $PKG_NOW"
-            msg "  latest available package version: ${latest:-$PKG_NOW}"
-            msg "  installed OpenCode version:       $OC_DISPLAY"
-            msg ""
-            msg "Nothing was reinstalled and nothing was overwritten."
-            msg "  Change OpenCode version:  bash install-opencode-termux.sh --version <x.y.z>"
-            msg "  Reinstall this package:   bash install-opencode-termux.sh --reinstall"
-            return 0 ;;
-        10)
-            msg ""
-            msg "An update is available."
-            msg ""
-            msg "  installed package version:        $PKG_NOW"
-            msg "  latest available package version: ${latest:-?}"
-            msg "  installed OpenCode version:       $OC_DISPLAY"
-            msg ""
-            msg "Only DOCXA package files (installer, updater, docs, compatibility layer) are updated."
-            msg "Your OpenCode build, its binary and your configuration are left exactly as they are."
-            msg ""
-            local go="false"
-            if [ "$ASSUME_YES" = "true" ]; then
-                go="true"
-            elif [ -t 0 ]; then
-                printf '  Update now? (Y/n) '
-                local answer
-                read -r answer || answer=""
-                case "$answer" in ""|y|Y|yes|YES|Yes) go="true" ;; esac
-            else
-                msg "  stdin is not a terminal — not updating on its own."
-                msg "  Run:  $cli update"
-            fi
-            if [ "$go" = "true" ]; then
-                msg ""
-                msg "Updating the DOCXA package (OpenCode is not touched)…"
-                if "$cli" update --prefix "$TARGET_PREFIX"; then
-                    msg ""
-                    ok "DOCXA package updated to $(installed_package_version)."
-                    return 0
-                fi
-                die "the update did not complete — your previous package files are intact
-  Undo it with:  $cli rollback      Diagnose with:  $cli verify"
-            fi
-            msg ""
-            msg "Left everything as it was."
-            msg "  Update later with:  $cli update"
-            return 0 ;;
-        2)
-            msg ""
-            warn "cannot reach GitHub, so an available update could NOT be checked"
-            msg "  This does not mean you are up to date."
-            msg "  Your installation was left untouched."
-            msg "  Retry later:  $cli check"
-            return 2 ;;
-        *)
-            msg ""
-            warn "could not determine whether an update is available"
-            printf '%s\n' "$out" | sed 's/^/  /'
-            msg "  Your installation was left untouched."
-            msg "  Retry with:  $cli check"
-            return 0 ;;
-    esac
-}
-
 PKG_NOW="$(installed_package_version)"
 OC_NOW=""
 [ -n "$PKG_NOW" ] && OC_NOW="$(installed_opencode_version)" || true
 OC_DISPLAY="${OC_NOW:+v$OC_NOW}"
 [ -n "$OC_DISPLAY" ] || OC_DISPLAY="unknown"
 DOCXA_CLI="$(docxa_cli_path)"
+PKG_RC=99; PKG_LATEST=""
+OC_LATEST=""; OC_LATEST_LABEL=""; OC_AVAIL="false"
 
 if [ "$UPDATE_ONLY" = "true" ] && [ -z "$PKG_NOW" ]; then
     die "no DOCXA package is installed in $TARGET_PREFIX — there is nothing to update
   Install it first:  bash install-opencode-termux.sh"
 fi
 
-if [ -n "$PKG_NOW" ]; then
+# Enter the "existing installation" path when the user explicitly asked to update,
+# or when they just re-ran the installer with no explicit target.
+if [ -n "$PKG_NOW" ] && { [ "$UPDATE_ONLY" = "true" ] \
+    || { [ "$CLI_ONLY" != "true" ] && [ "$REINSTALL" != "true" ] && [ -z "$V_SPEC" ] && [ "$DRY_RUN" != "true" ]; }; }; then
+    PKG_ACCEPTED="false"; OC_ACCEPTED="false"
     msg "Existing installation detected in $TARGET_PREFIX"
     msg "  DOCXA package: ${PKG_NOW}    OpenCode: $OC_DISPLAY"
     msg ""
-    if [ "$UPDATE_ONLY" = "true" ]; then
-        [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only"
-        update_offer "$DOCXA_CLI"
-        exit $?
+    [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only, or use --reinstall"
+
+    if [ "$UPDATE_CHECK" = "true" ]; then
+        package_check "$DOCXA_CLI"
+    else
+        msg "Update check skipped (--no-update-check)."
+        msg "  Check anytime:  $DOCXA_CLI check"
     fi
-    if [ "$CLI_ONLY" != "true" ] && [ "$REINSTALL" != "true" ] && [ -z "$V_SPEC" ] && [ "$DRY_RUN" != "true" ]; then
-        if [ "$UPDATE_CHECK" != "true" ]; then
-            msg "Update check skipped (--no-update-check)."
-            msg "  Check anytime:  ${DOCXA_CLI:-docxa-opencode} check"
-            msg "  Reinstall:      bash install-opencode-termux.sh --reinstall"
-            exit 0
+
+    if [ "$NO_OPENCODE" = "true" ]; then
+        msg ""
+        step "OpenCode not checked (--no-opencode)"
+    else
+        opencode_check
+    fi
+
+    # -------- ask, one stream at a time
+    if [ "$PKG_RC" = "10" ]; then
+        msg ""
+        msg "Only DOCXA package files (installer, updater, docs, compatibility layer) are updated."
+        msg "Your OpenCode build, its binary and your configuration are left exactly as they are."
+        ask "Update the DOCXA package now?" && PKG_ACCEPTED="true"
+    fi
+    if [ "$OC_AVAIL" = "true" ]; then
+        msg ""
+        msg "An OpenCode update is available!"
+        msg "  current version:   ${OC_NOW:+v$OC_NOW}"
+        msg "  available version: v$OC_LATEST  ($OC_LATEST_LABEL)"
+        msg "The current build stays installed, so you can switch back at any time."
+        ask "Would you like to update OpenCode now?" && OC_ACCEPTED="true"
+    fi
+
+    # -------- apply
+    if [ "$PKG_ACCEPTED" = "true" ]; then
+        msg ""
+        msg "Updating the DOCXA package (OpenCode is not touched)…"
+        if ! "$DOCXA_CLI" update --prefix "$TARGET_PREFIX"; then
+            die "the update did not complete — your previous package files are intact
+  Undo it with:  $DOCXA_CLI rollback      Diagnose with:  $DOCXA_CLI verify"
         fi
-        [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only, or use --reinstall"
-        update_offer "$DOCXA_CLI"
-        exit $?
+        ok "DOCXA package updated to $(installed_package_version)."
+    fi
+
+    if [ "$OC_ACCEPTED" = "true" ]; then
+        msg ""
+        ok "Installing OpenCode v$OC_LATEST — the previous build stays on disk."
+        V_SPEC="$OC_LATEST"; REINSTALL="true"
+        # fall through into the normal installation path below
+    else
+        msg ""
+        if [ "$PKG_ACCEPTED" != "true" ] && [ "$PKG_RC" = "0" ] && [ "$OC_AVAIL" != "true" ] && [ -n "$OC_LATEST" ]; then
+            msg "Everything is up to date: DOCXA package ${PKG_NOW} and OpenCode v${OC_NOW:-unknown}."
+        else
+            msg "Left everything as it was."
+        fi
+        msg ""
+        msg "  Update the DOCXA package:  $DOCXA_CLI update-package"
+        msg "  Update OpenCode:           $DOCXA_CLI update-opencode${OC_AVAIL:+ ${OC_LATEST:+v$OC_LATEST}}"
+        msg "  Update both:               $DOCXA_CLI update"
+        msg "  Change OpenCode version:   bash install-opencode-termux.sh --version <x.y.z>"
+        msg "  Reinstall this package:    bash install-opencode-termux.sh --reinstall"
+        exit 0
     fi
 fi
 
@@ -898,19 +994,10 @@ fi
 
 # =============================================================== install
 msg "[5/6] Installing v$V_VER"
-if [ -e "$TARGET_PREFIX/bin/opencode" ]; then
-    BACKUP="$TARGET_PREFIX/bin/opencode.bak-$(date +%Y%m%d-%H%M%S)"
-    cp -p "$TARGET_PREFIX/bin/opencode" "$BACKUP"
-    ok "existing launcher backed up to $(basename "$BACKUP")"
-    [ "$FORCE" = "true" ] || msg "  (the backup is kept either way; --force only suppresses this notice)"
-fi
-
-[ -f "$TEMPLATE" ] || die "launcher template missing: $TEMPLATE"
-mkdir -p "$TARGET_PREFIX/bin" "$TARGET_PREFIX/lib/$V_SUBDIR"
-sed -e "s/@@BIN_SUBDIR@@/$V_SUBDIR/g" -e "s/@@PORT@@/$V_PORT/g" -e "s/@@VERSION@@/$V_VER/g" \
-    "$TEMPLATE" > "$STAGE/launcher"
-install -m 0755 "$STAGE/launcher" "$TARGET_PREFIX/bin/opencode"
-ok "launcher: rendered launcher/opencode.template -> $TARGET_PREFIX/bin/opencode"
+mkdir -p "$TARGET_PREFIX/lib/$V_SUBDIR"
+# The binary goes to its own versioned directory first: installing it cannot affect
+# the OpenCode that is currently active, and the launcher only moves once the new
+# binary has proven that it runs.
 install -m 0755 "$BINSTAGE" "$TARGET_PREFIX/lib/$V_SUBDIR/opencode"
 ok "binary:   $TARGET_PREFIX/lib/$V_SUBDIR/opencode ($(du -h "$BINSTAGE" | cut -f1))"
 
@@ -925,11 +1012,27 @@ else
         "$GLIBC_LD" --library-path "$GLIBC_LIB" \
         "$TARGET_PREFIX/lib/$V_SUBDIR/opencode" --version 2>&1 | head -1 || true)"
     case "$GOT" in
-        *"v$V_VER"*) ok "reported version: $GOT" ;;
-        *) die "version check failed — expected v$V_VER, got: ${GOT:-<no output>}" ;;
+        *"v$V_VER"*) ok "the new binary reports: $GOT" ;;
+        *) die "version check failed — expected v$V_VER, got: ${GOT:-<no output>}
+  Nothing was switched: your launcher and the active OpenCode are unchanged.
+  The partially installed build is at $TARGET_PREFIX/lib/$V_SUBDIR (remove it if you want)." ;;
     esac
     [ -f "$GLIBC_LIB/libc.so.6" ] && ok "host bionic libc untouched: glibc confined to $GLIBC_DIR"
 fi
+
+# ================================================================ switch the launcher
+# Only now, with the new build verified. The previous launcher is backed up first.
+if [ -e "$TARGET_PREFIX/bin/opencode" ]; then
+    BACKUP="$TARGET_PREFIX/bin/opencode.bak-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$TARGET_PREFIX/bin/opencode" "$BACKUP"
+    ok "previous launcher backed up to $(basename "$BACKUP")"
+fi
+[ -f "$TEMPLATE" ] || die "launcher template missing: $TEMPLATE"
+mkdir -p "$TARGET_PREFIX/bin"
+sed -e "s/@@BIN_SUBDIR@@/$V_SUBDIR/g" -e "s/@@PORT@@/$V_PORT/g" -e "s/@@VERSION@@/$V_VER/g" \
+    "$TEMPLATE" > "$STAGE/launcher"
+install -m 0755 "$STAGE/launcher" "$TARGET_PREFIX/bin/opencode"
+ok "launcher: rendered launcher/opencode.template -> $TARGET_PREFIX/bin/opencode (now v$V_VER)"
 
 msg ""
 msg "DOCXA package (updater, version manifest, docs, compatibility layer)"
@@ -941,13 +1044,15 @@ msg "   GLIBC:   $GLIBC_MODE"
 msg "   Source:  $([ "$V_KIND" = repo-release ] && echo "this repository's release asset" || echo "official $UPSTREAM_REPO release")"
 msg "   Launch:  $TARGET_PREFIX/bin/opencode"
 msg "   Check:   opencode --version"
-msg "   Update:  docxa-opencode update    (updates this package, not OpenCode)"
+msg "   Update:  docxa-opencode update    (package, then offers the newest OpenCode)"
 msg "   Status:  docxa-opencode status"
 msg ""
 msg "Installed versions under $TARGET_PREFIX/lib/:"
 for d in "$TARGET_PREFIX"/lib/opencode-*; do
     [ -x "$d/opencode" ] || continue
-    printf '   v%s  (%s)\n' "$(basename "$d" | sed 's/^opencode-//')" "$(du -h "$d/opencode" | cut -f1)"
+    printf '   v%s  (%s)\n' \
+        "$(basename "$d" | sed -n 's/^opencode-\([0-9]\)\([0-9]\)\([0-9][0-9]*\)$/\1.\2.\3/p')" \
+        "$(du -h "$d/opencode" | cut -f1)"
 done
 msg ""
 msg "Switch versions with --version <x.y.z>; list them with --list."

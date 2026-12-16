@@ -69,8 +69,10 @@ Usage: docxa-opencode <command> [options]
 
 Commands
   status              show the installed DOCXA package and OpenCode version
-  check               report whether a newer DOCXA package is available
-  update              update the DOCXA package to the latest release
+  check               report updates for both: DOCXA package and OpenCode
+  update              update the DOCXA package, then offer the newest OpenCode
+  update-package      update only the DOCXA package (scripts, compat layer, docs)
+  update-opencode [V] install the newest compatible OpenCode build (or version V)
   versions            list installable OpenCode versions and package releases
   rollback            restore the files saved by the previous update
   verify              check that the installation is healthy
@@ -79,6 +81,10 @@ Commands
 Update options
   --check             check only; do not change anything
   --dry-run           show what would change, then stop
+  --no-opencode       with `update`: do not offer an OpenCode update
+  --opencode-version V  OpenCode build to install (2.1.4, 2.5.1, ...)
+  --json              with `check`: machine-readable output
+  --prerelease        also consider prerelease builds in versions.tsv
   --version X.Y.Z     update to a specific DOCXA package version
   --force             re-apply even if already at the target version
   --keep-local        never replace files you have edited (keep yours)
@@ -335,23 +341,165 @@ latest_package_release() {
 check_cmd() {
     local tmp; tmp="$(mktemp -d)"
     local installed; installed="$(installed_pkg_version)"
-    if [ -z "$installed" ]; then
+    if [ -z "$installed" ] && [ "$JSON_OUT" != true ]; then
         warn "no DOCXA package metadata found under $DOCXA_HOME"
         msg "  Run the installer, or adopt this installation with: $PKG_NAME update"
         rm -rf "$tmp"; return 20
     fi
-    local line latest source
-    if ! line="$(latest_package_release "$tmp")"; then
-        rm -rf "$tmp"
-        die 2 "could not reach GitHub ($API_BASE) — check your network and retry"
+    local line latest="" source="" net_ok=true pkg_update=false rc=0
+    if line="$(latest_package_release "$tmp")"; then
+        IFS=$'\t' read -r latest _tag _asset _digest source <<<"$line"
+        [ -n "$installed" ] && [ -n "$latest" ] && ver_gt "$latest" "$installed" && pkg_update=true
+    else
+        net_ok=false
     fi
-    IFS=$'\t' read -r latest _tag _asset _digest source <<<"$line"
     rm -rf "$tmp"
-    if ver_gt "$latest" "$installed"; then
-        ok "update available: DOCXA package $installed → $latest  (source: $source)"
-        return 10
+    oc_status
+
+    if [ "$JSON_OUT" = true ]; then
+        printf '{"package":{"installed":"%s","latest":"%s","update":%s,"reachable":%s},' \
+            "${installed:-}" "${latest:-}" "$pkg_update" "$net_ok"
+        printf '"opencode":{"installed":"%s","latest":"%s","update":%s}}\n' \
+            "$OC_INST" "$OC_LATEST" "$OC_UPDATE"
+        [ "$net_ok" = true ] || return 2
+        if [ "$pkg_update" = true ] || [ "$OC_UPDATE" = true ]; then return 10; fi
+        return 0
     fi
-    ok "up to date: DOCXA package $installed (latest published: $latest)"
+
+    if [ "$net_ok" != true ]; then
+        warn "could not reach GitHub ($API_BASE) — package status unknown, nothing was changed"
+    elif [ "$pkg_update" = true ]; then
+        ok "update available: DOCXA package $installed → $latest  (source: $source)"
+        rc=10
+    else
+        ok "up to date: DOCXA package $installed (latest published: $latest)"
+    fi
+    if [ -z "$OC_INST" ]; then
+        warn "OpenCode: no launcher at $(launcher_path) — nothing to compare"
+    elif [ "$OC_UPDATE" = true ]; then
+        ok "update available: OpenCode v$OC_INST → v$OC_LATEST  ($(oc_label_of "$OC_LATEST"))"
+        rc=10
+    elif [ -n "$OC_LATEST" ]; then
+        ok "up to date: OpenCode v$OC_INST (newest compatible build: v$OC_LATEST)"
+    fi
+    if [ "$rc" = 10 ]; then
+        step "apply with:  $PKG_NAME update   (both) · $PKG_NAME update-opencode (OpenCode only)"
+    fi
+    [ "$net_ok" = true ] || return 2
+    return "$rc"
+}
+
+# ---------------------------------------------------------------- OpenCode side
+# Two independent version streams live in this file: the DOCXA package (VERSION,
+# pkg-vX.Y.Z releases) and OpenCode itself (versions.tsv, vX.Y.Z builds). Nothing
+# below may treat one as the other — an up-to-date package says nothing at all
+# about OpenCode being current.
+oc_manifest_path() {
+    if [ -f "$DOCXA_HOME/versions.tsv" ]; then printf '%s' "$DOCXA_HOME/versions.tsv"
+    elif [ -f "$SCRIPT_DIR/versions.tsv" ]; then printf '%s' "$SCRIPT_DIR/versions.tsv"
+    else printf ''
+    fi
+}
+oc_rows() {  # version \t channel \t label \t bin_subdir \t port \t kind \t asset \t sha \t notes
+    local m; m="$(oc_manifest_path)"
+    [ -n "$m" ] || return 0
+    grep -v '^#' "$m" | grep -v '^[[:space:]]*$' | tail -n +2
+}
+oc_installed_version() {
+    local v; v="$(state_field opencode_version)"
+    [ -n "$v" ] && { printf '%s' "$v"; return; }
+    launcher_version
+}
+oc_installed_builds() {  # every build really present on disk, newest first
+    local d
+    for d in "$PREFIX_DIR"/lib/opencode-[0-9]*; do
+        [ -x "$d/opencode" ] && basename "$d"
+    done | sort -Vr
+    return 0   # `set -o pipefail`: an empty list must not look like a failure
+}
+oc_row_for() { oc_rows | awk -F'\t' -v v="$1" '$1==v {print; exit}'; }
+oc_channel_of() { oc_rows | awk -F'\t' -v v="$1" '$1==v {print $2; exit}'; }
+oc_label_of() { oc_rows | awk -F'\t' -v v="$1" '$1==v {print $3; exit}'; }
+oc_latest_available() {  # newest build in the compatibility manifest
+    local ver chan rest best=""
+    while IFS=$'\t' read -r ver chan rest; do
+        [ -n "$ver" ] || continue
+        case "$chan" in
+            *pre*|*beta*|*rc*) [ "$INCLUDE_PRE" = true ] || continue ;;
+        esac
+        if [ -z "$best" ] || ver_gt "$ver" "$best"; then best="$ver"; fi
+    done < <(oc_rows)
+    printf '%s' "$best"
+}
+oc_status() {  # sets OC_INST, OC_LATEST, OC_UPDATE (true|false)
+    OC_INST="$(oc_installed_version)"
+    OC_LATEST="$(oc_latest_available)"
+    OC_UPDATE=false
+    if [ -n "$OC_INST" ] && [ -n "$OC_LATEST" ] && ver_gt "$OC_LATEST" "$OC_INST"; then
+        OC_UPDATE=true
+    fi
+}
+oc_subdir_for() {  # version -> directory name under lib/
+    local sub; sub="$(oc_row_for "$1" | cut -f4)"
+    [ -n "$sub" ] || sub="opencode-$(printf '%s' "$1" | tr -d '.')"
+    printf '%s' "$sub"
+}
+oc_build_version() {  # ask a build on disk what version it is (authoritative)
+    local dir="$1" ld="$PREFIX_DIR/glibc/bin/ld.so"
+    [ -x "$dir/opencode" ] && [ -x "$ld" ] || return 1
+    env -u LD_PRELOAD TMPDIR="${TMPDIR:-$PREFIX_DIR/tmp}" \
+        "$ld" --library-path "$PREFIX_DIR/glibc/lib" "$dir/opencode" --version 2>/dev/null \
+        | sed -n 's/.*v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n1
+}
+oc_switch_local() {  # <version> <subdir> -> 0 when a verified build was already on disk
+    local ver="$1" sub="$2" dir="$PREFIX_DIR/lib/$2" have tpl port stage old
+    have="$(oc_build_version "$dir")"
+    [ "$have" = "$ver" ] || return 1
+    tpl="$DOCXA_HOME/launcher/opencode.template"
+    [ -f "$tpl" ] || return 1
+    port="$(oc_row_for "$ver" | cut -f5)"
+    [ -n "$port" ] || port="$(state_field port)"
+    [ -n "$port" ] || port=43198
+    stage="$(mktemp)"
+    sed -e "s/@@BIN_SUBDIR@@/$sub/g" -e "s/@@PORT@@/$port/g" -e "s/@@VERSION@@/$ver/g" "$tpl" >"$stage" || return 1
+    old="$(oc_installed_version)"
+    if [ -f "$(launcher_path)" ]; then
+        cp -p "$(launcher_path)" "$(launcher_path).bak-$(date +%Y%m%d-%H%M%S)" || true
+    fi
+    mkdir -p "$PREFIX_DIR/bin"
+    install -m 0755 "$stage" "$(launcher_path)" || { rm -f "$stage"; return 1; }
+    rm -f "$stage"
+    write_state "$(installed_pkg_version)" "$ver" "$sub" "$port" "true" "$old"
+    return 0
+}
+
+oc_install() {  # oc_install <version> — one build at a time, previous build kept
+    local ver="$1" installer was before_dir after_dir
+    installer="$DOCXA_HOME/install-opencode-termux.sh"
+    [ -f "$installer" ] || die 1 "installer not found: $installer
+  Restore it by running the installer:  bash install-opencode-termux.sh"
+    was="$(oc_installed_version)"
+    # A build that is already on disk is switched to directly: it is verified through the
+    # glibc loader first, so nothing is downloaded and rollback works offline.
+    local sub; sub="$(oc_subdir_for "$ver")"
+    if oc_switch_local "$ver" "$sub"; then
+        msg ""
+        ok "switched to OpenCode v$ver — that build was already installed, nothing was downloaded"
+        [ -n "$was" ] && step "the build you were on (v$was) is still in lib/$(oc_subdir_for "$was")"
+        return 0
+    fi
+    msg ""
+    if [ -n "$was" ]; then msg "OpenCode v$was → v$ver"; else msg "OpenCode → v$ver"; fi
+    step "the previous build stays installed — switch back with:  $PKG_NAME update-opencode ${was:-<version>}"
+    step "your configuration, credentials and sessions are not touched"
+    if ! bash "$installer" --version "$ver" --prefix "$PREFIX_DIR"; then
+        die 3 "installing OpenCode v$ver failed — the previous build is still active (${was:-none})"
+    fi
+    oc_status
+    if [ "$OC_INST" != "$ver" ]; then
+        die 3 "the launcher still reports ${OC_INST:-nothing} after installing v$ver — not claiming success"
+    fi
+    ok "OpenCode is now v$OC_INST"
     return 0
 }
 
@@ -394,8 +542,17 @@ status_cmd() {
     else
         warn "GLIBC runtime:     absent (see docs/GLIBC.md)"
     fi
-    n="$(ls -1d "$PREFIX_DIR"/lib/opencode-* 2>/dev/null | wc -l | tr -d ' ')"
-    step "OpenCode builds:   ${n:-0}"
+    local builds; builds="$(oc_installed_builds | tr '\n' ' ')"
+    step "OpenCode builds:   ${builds:-0}"
+    oc_status
+    if [ "$OC_UPDATE" = true ]; then
+        msg ""
+        ok "OpenCode update available: v$OC_INST → v$OC_LATEST  ($(oc_label_of "$OC_LATEST"))"
+        step "install it with:  $PKG_NAME update-opencode"
+    elif [ -n "$OC_INST" ] && [ -n "$OC_LATEST" ]; then
+        msg ""
+        step "OpenCode v$OC_INST is the newest compatible build (manifest: v$OC_LATEST)"
+    fi
     msg ""
     return 0
 }
@@ -405,16 +562,21 @@ versions_cmd() {
     msg "OpenCode versions you can install (versions.tsv):"
     msg ""
     if [ -f "$DOCXA_HOME/versions.tsv" ]; then
-        printf '  %-9s %-14s %-13s %s\n' VERSION CHANNEL BIN_DIR DESCRIPTION
-        grep -v '^#' "$DOCXA_HOME/versions.tsv" | grep -v '^[[:space:]]*$' | tail -n +2 \
-        | while IFS=$'\t' read -r ver chan label subdir port kind asset sha notes; do
-            printf '  %-9s %-14s %-13s %s\n' "v$ver" "$chan" "$subdir" "$label"
+        oc_status
+        printf '  %-9s %-14s %-13s %-16s %s\n' VERSION CHANNEL BIN_DIR STATUS DESCRIPTION
+        oc_rows | while IFS=$'\t' read -r ver chan label subdir port kind asset sha notes; do
+            local st=""
+            if [ -x "$PREFIX_DIR/lib/$subdir/opencode" ]; then st="installed"; fi
+            [ "$st" = installed ] && [ "$ver" = "$OC_INST" ] && st="ACTIVE"
+            [ "$ver" = "$OC_LATEST" ] && st="${st:+$st, }newest"
+            printf '  %-9s %-14s %-13s %-16s %s\n' "v$ver" "$chan" "$subdir" "${st:--}" "$label"
         done
     else
         warn "versions.tsv not found under $DOCXA_HOME"
     fi
     msg ""
-    msg "Install or switch with: bash $DOCXA_HOME/install-opencode-termux.sh --version <x.y.z>"
+    msg "Install or switch with:  $PKG_NAME update-opencode <x.y.z>"
+    msg "                         bash $DOCXA_HOME/install-opencode-termux.sh --version <x.y.z>"
     msg ""
     msg "DOCXA package releases on GitHub:"
     local line
@@ -591,6 +753,71 @@ verify_cmd() {
     return 1
 }
 
+update_cmd() {  # both streams: DOCXA package first, then OpenCode
+    local prc=0
+    update_package_cmd || prc=$?
+    [ "$prc" = 0 ] || return "$prc"
+    if [ "$NO_OPENCODE" = true ]; then
+        msg ""; step "OpenCode not checked (--no-opencode)"
+        return 0
+    fi
+    if [ -n "$OC_TARGET" ]; then oc_install "$OC_TARGET"; return $?; fi
+    oc_status
+    if [ -z "$OC_INST" ]; then
+        msg ""; step "no OpenCode launcher in $PREFIX_DIR — nothing to compare on that side"
+        return 0
+    fi
+    if [ "$OC_UPDATE" != true ]; then
+        msg ""
+        ok "OpenCode v$OC_INST is the newest compatible build — nothing to do there"
+        return 0
+    fi
+    msg ""
+    msg "OpenCode update available: v$OC_INST → v$OC_LATEST   ($(oc_label_of "$OC_LATEST"))"
+    step "the current build stays installed — switching back works without downloading again"
+    if [ "$DRY_RUN" = true ]; then
+        step "dry run: would install OpenCode v$OC_LATEST"
+        return 0
+    fi
+    if [ -t 0 ] && [ "$ASSUME_YES" != true ]; then
+        local answer; printf 'Update OpenCode now? [Y/n] ' >&2
+        read -r answer || answer="y"
+        case "${answer:-y}" in
+            [Yy]*) : ;;
+            *) msg "Left OpenCode at v$OC_INST. Update later with:  $PKG_NAME update-opencode"
+               return 0 ;;
+        esac
+    elif [ "$ASSUME_YES" != true ]; then
+        msg "  not a terminal, so nothing was changed — run '$PKG_NAME update-opencode' or add --yes"
+        return 0
+    fi
+    oc_install "$OC_LATEST"
+}
+
+update_opencode_cmd() {  # OpenCode only
+    local want="${OC_TARGET:-}"
+    oc_status
+    if [ -z "$want" ]; then
+        [ -n "$OC_LATEST" ] || die 1 "versions.tsv is missing or empty ($(oc_manifest_path || true)) — cannot tell which builds exist"
+        want="$OC_LATEST"
+    fi
+    if [ -z "$(oc_row_for "$want")" ] && [ "$FORCE" != true ] \
+       && [ "$(oc_build_version "$PREFIX_DIR/lib/$(oc_subdir_for "$want")")" != "$want" ]; then
+        die 1 "OpenCode v$want is not in the compatibility manifest
+  compatible:  $(oc_rows | cut -f1 | sed 's/^/v/' | tr '\n' ' ')
+  --force tries it anyway (untested combination)."
+    fi
+    if [ -n "$OC_INST" ] && [ "$OC_INST" = "$want" ]; then
+        ok "OpenCode is already v$want — nothing to do"
+        step "installed builds:  $(oc_installed_builds | tr '\n' ' ')"
+        return 0
+    fi
+    if [ "$DRY_RUN" = true ]; then
+        msg "would install OpenCode v$want (currently ${OC_INST:-nothing})"; return 0
+    fi
+    oc_install "$want"
+}
+
 rollback_cmd() {
     [ -n "$(installed_pkg_version)" ] || die 20 "the DOCXA package is not installed in $PREFIX_DIR — there is nothing to roll back"
     [ -d "$BACKUP_ROOT" ] || die 1 "no backups found under $BACKUP_ROOT in this prefix"
@@ -622,7 +849,7 @@ rollback_cmd() {
     return 0
 }
 
-update_cmd() {
+update_package_cmd() {
     # Nothing installed here? Then this is not an update — say so and leave the
     # prefix exactly as it is (creating the package dir first would make a
     # half-installed prefix look installed).
@@ -777,6 +1004,7 @@ CMD=""; PKG_TARGET=""; WITH_OPENCODE=""; ASSET_NAME=""
 OFFLINE_TARBALL=""; OFFLINE_SHA=""; OFFLINE_VERSION=""
 UPDATE_TMP=""; UPDATE_CLEANED=true
 DRY_RUN=false; FORCE=false; KEEP_LOCAL=false; RELAUNCH=false; QUIET=false
+JSON_OUT=false; NO_OPENCODE=false; OC_TARGET=""; INCLUDE_PRE=false; ASSUME_YES=false
 CHECK_ONLY=false; ROLLBACK_TO=""
 
 [ $# -gt 0 ] || { usage; exit 1; }
@@ -790,6 +1018,10 @@ if [ "${CMD#-}" != "$CMD" ]; then set -- "$CMD" "$@"; CMD=""; fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --check)            CHECK_ONLY=true; shift ;;
+        --json)             JSON_OUT=true; shift ;;
+        --no-opencode)      NO_OPENCODE=true; shift ;;
+        --opencode-version) OC_TARGET="$(require_ver "${2:?--opencode-version needs a value}")"; shift 2 ;;
+        --prerelease)       INCLUDE_PRE=true; shift ;;
         --dry-run)          DRY_RUN=true; shift ;;
         --version)          PKG_TARGET="$(require_ver "${2:?--version needs a value}")"; shift 2 ;;
         --force)            FORCE=true; shift ;;
@@ -805,11 +1037,15 @@ while [ $# -gt 0 ]; do
                             CONF="$DOCXA_HOME/$PKG_NAME.conf"; STATE="$DOCXA_HOME/state.json"
                             MANAGED="$DOCXA_HOME/managed.sha256"; BACKUP_ROOT="$DOCXA_HOME/backups"
                             CACHE="${DOCXA_CACHE:-$DOCXA_HOME/cache}"; LOCK="$DOCXA_HOME/.lock" ;;
-        --yes|-y)           shift ;;
+        --yes|-y)           ASSUME_YES=true; shift ;;
         --quiet|-q)         QUIET=true; DL_QUIET="--silent"; shift ;;
         --version-cli)      printf '%s\n' "$PKG_VERSION"; exit 0 ;;
         -h|--help|help)     usage; exit 0 ;;
-        *)                  die 1 "unknown option: $1 (try --help)" ;;
+        -*)                 die 1 "unknown option: $1 (try --help)" ;;
+        *)                  case "$CMD" in
+                                update-opencode) OC_TARGET="${OC_TARGET:-$(require_ver "$1")}"; shift ;;
+                                *) die 1 "unexpected argument: $1 (try --help)" ;;
+                            esac ;;
     esac
 done
 DL_QUIET="${DL_QUIET:-}"
@@ -818,6 +1054,8 @@ case "$CMD" in
     status)         status_cmd ;;
     check)          check_cmd ;;
     update)         if [ "$CHECK_ONLY" = true ]; then check_cmd; else update_cmd; fi ;;
+    update-package) if [ "$CHECK_ONLY" = true ]; then check_cmd; else update_package_cmd; fi ;;
+    update-opencode) update_opencode_cmd ;;
     versions|list)  versions_cmd ;;
     rollback)       rollback_cmd ;;
     verify)         verify_cmd ;;

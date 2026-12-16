@@ -74,7 +74,8 @@ in `versions.tsv`; the v2.1.4 payload lives on its own payload release.
 3. Add a CHANGELOG section and cut a **minor** package release.
 
 Users get it with `docxa-opencode update`, then
-`docxa-opencode update --with-opencode <version>` if they want the new OpenCode build.
+`docxa-opencode update-opencode` if they want the new OpenCode build, or `--with-opencode <version>`
+if they want it applied as part of the package update.
 Neither step rebuilds OpenCode: the binaries are the official upstream aarch64 builds, run
 through Termux's glibc loader.
 

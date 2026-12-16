@@ -12,7 +12,7 @@ compatibility layer, the version manifest, and a self-updating release system.
 | **OpenCode versions offered** | v2.1.4 (stable legacy, default) · v2.5.1 (latest upstream) |
 | **Platform** | native Termux, aarch64 / ARM64, Android 7+ |
 | **Runtime** | Android bionic for Termux itself; GNU glibc isolated under `$PREFIX/glibc` for OpenCode |
-| **Update command** | `docxa-opencode update` |
+| **Update commands** | `docxa-opencode update` (package, then offers OpenCode) · `update-package` · `update-opencode` |
 | **Maintainer** | DOCXA (`@docxa-dev`) |
 
 > Two version numbers are tracked separately and are *not* the same thing:
@@ -126,88 +126,142 @@ Flags: `--version SPEC`, `--list`, `--cli-only`, `--dry-run`, `--prefix DIR`, `-
 
 ## Updating an existing installation
 
-Two equivalent ways. The one you will use most:
+Two things are updated here, and they are versioned independently:
+
+| What | Version you see | Contains |
+|---|---|---|
+| **DOCXA package** | `1.2.0` | installer, updater CLI, version manifest, Termux compatibility layer, docs |
+| **OpenCode application** | `2.1.4`, `2.5.1`, … | the actual `opencode` binary, in `$PREFIX/lib/opencode-<version>/` |
+
+A current DOCXA package says **nothing** about OpenCode being current. Both are checked every time,
+and each is offered separately.
+
+### Check what you have and what is available
+
+```bash
+docxa-opencode status      # what is installed, and whether an OpenCode upgrade exists
+docxa-opencode check       # is a newer DOCXA package and/or OpenCode build published?
+docxa-opencode versions    # every installable OpenCode build, marked installed/ACTIVE/newest
+```
+
+```text
+$ docxa-opencode check
+  ✓ up to date: DOCXA package 1.2.0 (latest published: 1.2.0)
+  ✓ update available: OpenCode v2.1.4 → v2.5.1  (Latest upstream build (v2.5.1))
+  · apply with:  docxa-opencode update   (both) · docxa-opencode update-opencode (OpenCode only)
+```
+
+Exit codes: `0` nothing to do · `10` an update is available · `2` GitHub unreachable ·
+`20` no DOCXA package here. `check --json` prints the same information machine-readably.
+
+### Update OpenCode itself
+
+```bash
+docxa-opencode update-opencode          # newest compatible build from versions.tsv
+docxa-opencode update-opencode 2.1.4    # a specific build (this is also how you switch back)
+```
+
+This downloads the build if needed, verifies its SHA-256 against `versions.tsv`, installs it into its
+own `$PREFIX/lib/opencode-<version>/` directory, **verifies the new binary actually reports the
+expected version, and only then** repoints the launcher. The build you were running stays on disk,
+so switching back is one command and needs no download.
+
+### Update the DOCXA package only
+
+```bash
+docxa-opencode update-package
+```
+
+Updates the updater, manifest, compatibility layer and docs — nothing else. Your OpenCode build,
+its binary and your configuration are left exactly as they are.
+
+### Update both
 
 ```bash
 docxa-opencode update
 ```
 
-Running the installer again works too — it notices the installation and offers the update instead of
-reinstalling:
+The package is updated first, then OpenCode is offered. With a terminal it asks `Update OpenCode
+now? [Y/n]`; add `--yes` to apply without asking, or `--no-opencode` to skip the OpenCode side.
+
+```
+OpenCode update available: v2.1.4 → v2.5.1   (Latest upstream build (v2.5.1))
+  · the current build stays installed — switching back works without downloading again
+Update OpenCode now? [Y/n]
+```
+
+### Or just run the installer again
 
 ```bash
 bash install-opencode-termux.sh
 ```
 
+It notices the existing installation and reports **both** streams instead of reinstalling:
+
 ```text
 Existing installation detected in /data/data/com.termux/files/usr
-  DOCXA package: 1.1.0    OpenCode: v2.2.6
+  DOCXA package: 1.2.0    OpenCode: v2.1.4
 
-An update is available.
+  · asking GitHub for the newest published DOCXA package release
+  ✓ DOCXA package: v1.2.0 is the newest published release (1.2.0)
 
-  installed package version:        1.1.0
-  latest available package version: 1.2.0
-  installed OpenCode version:       v2.2.6
+OpenCode update available: v2.1.4 → v2.5.1  (Latest upstream build (v2.5.1))
+  · builds installed here: opencode-214
 
-Only DOCXA package files (installer, updater, docs, compatibility layer) are updated.
-Your OpenCode build, its binary and your configuration are left exactly as they are.
-
-  Update now? (Y/n)
+An OpenCode update is available!
+  current version:   v2.1.4
+  available version: v2.5.1  (Latest upstream build (v2.5.1))
+The current build stays installed, so you can switch back at any time.
+  Would you like to update OpenCode now? [Y/n]
 ```
-
-What it does in each case:
 
 | Situation | Installer behaviour |
 |---|---|
 | newer `pkg-v*` release published | shows both package versions and asks before updating |
-| already on the newest release | says it is up to date; **reinstalls nothing**, changes nothing |
-| update declined | exits without changing a single file |
-| GitHub unreachable | says the check failed — it never claims you are up to date |
-| stdin is not a terminal | prints the situation and the command to run; never auto-updates |
-| you asked for `--version X` / `--reinstall` | skips the offer and installs what you asked for |
+| newer OpenCode build in `versions.tsv` | shows both OpenCode versions and asks before upgrading |
+| already current on both | says so plainly; **reinstalls nothing**, changes nothing |
+| either offer declined | exits without changing a file — the other decision still applies |
+| GitHub unreachable | says the package check failed — it never claims you are up to date |
+| stdin is not a terminal | prints the situation and the exact command; never auto-updates |
+| you asked for `--version X` / `--reinstall` | skips the offers and installs what you asked for |
 
 Installer flags for this path: `--update` (check and apply without prompting), `--no-update-check`,
-`--reinstall`, `--yes`.
+`--no-opencode`, `--reinstall`, `--yes`.
 
-An update does **not** reinstall OpenCode, does not download OpenCode binaries, and does not touch
-your configuration. It updates the installer, the updater, the version manifest, the compatibility
-layer and the documentation.
+### Switching between installed builds
+
+```bash
+docxa-opencode versions                  # see what is on disk and what is ACTIVE
+docxa-opencode update-opencode 2.1.4     # switch to the older build
+docxa-opencode update-opencode 2.5.1     # and back
+```
+
+Every build lives in its own directory and is verified before the launcher moves, so switching
+cannot leave you with a launcher pointing at a broken binary.
+
+### What an update touches, and what it never touches
+
+- **DOCXA package updates** replace files under `$PREFIX/etc/docxa-opencode/` and the CLI at
+  `$PREFIX/bin/docxa-opencode` — after backing everything up.
+- **OpenCode updates** add a directory under `$PREFIX/lib/` and repoint `$PREFIX/bin/opencode`
+  (the previous launcher is saved as `$PREFIX/bin/opencode.bak-<timestamp>`).
+- **Never touched**, by either stream: `~/.config/opencode`, `~/.local/share/opencode`, credentials,
+  API keys, model settings, sessions, and the bionic host system. The glibc runtime stays confined
+  to `$PREFIX/glibc`.
+- **Never inferred**: the package updater does not decide to swap your OpenCode build, and the
+  OpenCode updater does not reinstall the package.
 
 | Command | Purpose |
 |---|---|
-| `docxa-opencode update` | update the DOCXA package to the latest release |
-| `docxa-opencode update --check` | is an update available? (changes nothing) |
-| `docxa-opencode status` | package version, OpenCode version, launcher, GLIBC state |
-| `docxa-opencode versions` | OpenCode versions you can install, plus package releases |
+| `docxa-opencode status` | package version, OpenCode version, available upgrade, launcher, GLIBC state |
+| `docxa-opencode check` | check both streams (exit 10 when something is available) |
+| `docxa-opencode update` | update the package, then offer OpenCode |
+| `docxa-opencode update-package` | update only the DOCXA package |
+| `docxa-opencode update-opencode [V]` | update (or switch) OpenCode |
+| `docxa-opencode versions` | installable OpenCode builds, with installed/ACTIVE/newest markers |
 | `docxa-opencode verify` | health check of the installation |
-| `docxa-opencode rollback` | restore the files saved by the previous update |
+| `docxa-opencode rollback` | restore the package files saved by the previous update |
 | `docxa-opencode help` | all commands and flags |
-
-What an update does, and what it will never do:
-
-- **Updates** files under `$PREFIX/etc/docxa-opencode/` and the CLI at
-  `$PREFIX/bin/docxa-opencode` — after backing up everything it replaces.
-- **Never touches** `$PREFIX/lib/opencode-*/` (the OpenCode binaries), your config
-  (`$PREFIX/etc/docxa-opencode/docxa-opencode.conf`), `~/.config/opencode`,
-  `~/.local/share/opencode`, credentials or API keys.
-- **Leaves the launcher alone** unless it was installed by DOCXA and is unmodified — and even
-  then only with `--relaunch`.
-- **Preserves your edits**: if you edited a package file, your copy is saved to
-  `backups/<timestamp>/files/` and the change is reported. With `--keep-local`, your copy is
-  kept and the file is skipped.
-
-To move to a newer *OpenCode*, ask for it explicitly (this is opt-in, so the package updater
-never silently swaps your OpenCode build):
-
-```bash
-docxa-opencode update --with-opencode latest      # or 2.5.1, or 2.1.4
-# equivalently:
-bash $PREFIX/etc/docxa-opencode/install-opencode-termux.sh --version latest
-```
-
-Full details, exit codes, offline mode and failure handling: [`docs/UPDATES.md`](docs/UPDATES.md).
-
----
 
 ## Available build versions
 

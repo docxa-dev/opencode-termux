@@ -10,6 +10,57 @@ Two version streams are tracked, and they are deliberately independent:
   written as `## OpenCode X.Y.Z` record the work done around a particular OpenCode build, from
   before the package had its own version number.
 
+## [1.2.0] — 2026-12-16 — DOCXA package
+
+Updating OpenCode itself is now a first-class feature. Until now the updater only knew about
+DOCXA package releases: it would report "already at DOCXA package X — nothing to do" while a
+newer OpenCode build sat published in the same repository. The two version streams are now
+tracked, reported and updated separately.
+
+### Added
+
+- **`docxa-opencode update-opencode [VERSION]`** — installs the newest compatible OpenCode build
+  from `versions.tsv`, or the version you name. This is also how you switch back to a build that
+  is already on disk. A version that is not in the manifest is refused (`--force` overrides).
+- **`docxa-opencode update-package`** — the previous `update` behaviour, explicitly named.
+- **`docxa-opencode update` updates both** — package first, then it offers the newest OpenCode
+  build (`--yes` to accept without a prompt, `--no-opencode` to skip, `--opencode-version V` to
+  pin one).
+- **`docxa-opencode check` reports both streams** and exits `10` when either has an update;
+  `--json` gives `{"package":{…},"opencode":{…}}` for scripts. `--prerelease` makes prerelease
+  manifest rows eligible.
+- **`status` and `versions` show the OpenCode side too** — an available upgrade, and builds marked
+  installed / `ACTIVE` / `newest`.
+- **Switching to a build that is already on disk is instant and offline** — `update-opencode 2.1.4`
+  verifies that build through the loader and repoints the launcher without downloading anything, so
+  rolling back after an upgrade takes about a second.
+- **The installer offers the OpenCode upgrade** when it detects an existing installation, in the
+  same prompt flow as the package update. Accepting continues straight into the install, so one
+  command does both. New flag: `--no-opencode`.
+
+### Changed
+
+- **The launcher is switched only after the new binary proves it runs.** The binary is installed
+  into its own versioned directory, executed through the glibc loader and checked against the
+  expected version; the previous launcher is backed up and replaced only afterwards. A failed
+  verification leaves the active OpenCode and its launcher exactly as they were.
+- The installer now decides the package status from the package line of `check`, not from its exit
+  code — which is `10` when *either* stream has an update. This also keeps it working with an
+  older CLI installed in the prefix.
+- `package_files_list` includes `docxa-opencode`, so the installed package directory is complete on
+  its own.
+
+### Fixed
+
+- **An incomplete package directory could silently replace the package with the published one.**
+  The OpenCode install path runs `$PREFIX/etc/docxa-opencode/install-opencode-termux.sh`; that
+  directory did not contain the CLI, so the installer decided it had been "downloaded on its own",
+  cloned `main` and installed *that* copy — an older package than the one on disk, without saying
+  so. The directory is now self-contained, and an incomplete one is reported loudly instead of
+  being quietly replaced.
+- A bare version argument to `update-opencode` (`update-opencode 2.1.4`) is accepted.
+- The installed-versions list at the end of an install printed `v214` instead of `v2.1.4`.
+
 ## [1.0.0] — 2026-12-16 — DOCXA package
 
 First release of the DOCXA package as a versioned artifact with its own release stream, and the

@@ -269,8 +269,8 @@ before="$(h "$D/bin/docxa-opencode")"
 out="$(bash "$REPO/install-opencode-termux.sh" --prefix "$D" </dev/null 2>&1)"; rc=$?
 chk "installer exit" 0 "$rc"
 chk_has "installer reported the existing installation" "Existing installation detected" "$out"
-chk_has "installer found the update"                   "An update is available"          "$out"
-chk_has "installer did not update without a terminal"  "not updating"                   "$out"
+chk_has "installer found the update"                   "DOCXA package update available"  "$out"
+chk_has "installer did not update without a terminal"  "stdin is not a terminal"        "$out"
 chk "nothing was installed or changed" "$before" "$(h "$D/bin/docxa-opencode")"
 chk "still the old package version" "1.0.0" "$(field "$D/etc/docxa-opencode/state.json" docxa_package_version)"
 
@@ -334,6 +334,100 @@ chk_has "says how to recover"          "Delete it and re-run"        "$out"
 chk_not_has "no mystery message"       "bundled runtime requested but no repo-release payload" "$out"
 chk "no package files were installed" "no" "$([ -d "$G2/etc" ] && echo yes || echo no)"
 chk "no OpenCode was installed"       "no" "$([ -d "$G2/lib" ] && echo yes || echo no)"
+
+# ======================================== 16. OpenCode version detection
+# A second, independent version stream: the package can be current while OpenCode
+# is behind, and that must be reported instead of "everything is up to date".
+hdr "16. the updater sees OpenCode as well as the DOCXA package"
+O="$S/octest"; rm -rf "$O"; mkdir -p "$O/bin" "$O/etc/docxa-opencode"
+cp "$CLI_SRC" "$O/bin/docxa-opencode"; chmod +x "$O/bin/docxa-opencode"
+cp "$REPO/versions.tsv" "$O/etc/docxa-opencode/versions.tsv"
+printf '%s\n' "$PKGVER" >"$O/etc/docxa-opencode/VERSION"
+printf '#!/bin/sh\necho "opencode v2.1.4"\n' >"$O/bin/opencode"; chmod +x "$O/bin/opencode"
+LOCALCLI="$O/bin/docxa-opencode"
+cat >"$O/etc/docxa-opencode/state.json" <<EOF
+{
+  "docxa_package_version": "$PKGVER",
+  "opencode_version": "2.1.4",
+  "bin_subdir": "opencode-214",
+  "port": "43197",
+  "launcher_managed": false,
+  "launcher_sha256": "",
+  "prefix": "$O",
+  "installed_at": "2026-01-01T00:00:00Z",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "last_check": "2026-01-01T00:00:00Z",
+  "update_in_progress": "",
+  "last_updated_from": "$PKGVER"
+}
+EOF
+H0="$(h "$O/bin/opencode")"
+out="$("$LOCALCLI" check --prefix "$O" 2>&1)"; rc=$?
+chk "check exit with an OpenCode update" 10 "$rc"
+chk_has "names the OpenCode upgrade"      "OpenCode v2.1.4 → v2.5.1" "$out"
+chk_has "still reports the package stream" "DOCXA package"             "$out"
+chk_has "says how to apply it"            "update-opencode"            "$out"
+j="$("$LOCALCLI" check --prefix "$O" --json 2>&1)"
+chk_has "check --json has the opencode block" \
+    '"opencode":{"installed":"2.1.4","latest":"2.5.1","update":true}' "$j"
+out="$("$LOCALCLI" status --prefix "$O" 2>&1)"
+chk_has "status shows the available upgrade" "OpenCode update available: v2.1.4 → v2.5.1" "$out"
+out="$("$LOCALCLI" versions --prefix "$O" 2>&1)"
+chk_has "versions marks the newest build" "newest" "$out"
+
+hdr "16b. an unlisted build is refused, and nothing is guessed"
+out="$("$LOCALCLI" update-opencode 9.9.9 --prefix "$O" 2>&1)"; rc=$?
+chk "unlisted version refused" 1 "$rc"
+chk_has "explains the manifest"          "not in the compatibility manifest" "$out"
+chk_has "lists what is compatible"       "v2.1.4 v2.5.1"                     "$out"
+out="$("$LOCALCLI" update-opencode --dry-run --prefix "$O" 2>&1)"
+chk_has "dry run says what it would do"  "would install OpenCode v2.5.1"      "$out"
+chk "dry run changed nothing" "$H0" "$(h "$O/bin/opencode")"
+out="$("$LOCALCLI" update-opencode 2.1.4 --prefix "$O" 2>&1)"
+chk_has "asking for the active build is a no-op" "already v2.1.4" "$out"
+chk "still the same launcher" "$H0" "$(h "$O/bin/opencode")"
+
+hdr "16c. re-running the installer reports both streams"
+out="$(cd "$O" && bash "$REPO/install-opencode-termux.sh" --prefix "$O" </dev/null 2>&1)"; rc=$?
+chk "installer exit" 0 "$rc"
+chk_has "reports the OpenCode upgrade"   "OpenCode update available: v2.1.4 → v2.5.1" "$out"
+chk_has "offers it explicitly"            "Would you like to update OpenCode now"      "$out"
+chk_has "does not apply it unattended"    "stdin is not a terminal"                    "$out"
+chk_has "reports the package separately"  "is the newest published release"            "$out"
+chk_not_has "never claims everything is current" "Everything is up to date"             "$out"
+chk "no launcher change" "$H0" "$(h "$O/bin/opencode")"
+chk "no OpenCode build was installed" no "$([ -d "$O/lib" ] && echo yes || echo no)"
+
+# ======================================== 17. real OpenCode upgrade (opt-in)
+hdr "17. OpenCode upgrade keeps the old build and switches after verifying"
+if [ "${DOCXA_TEST_UPGRADE:-0}" = "1" ] && [ -x "$PREFIX/glibc/bin/ld.so" ]; then
+    U="$S/upgrade"; rm -rf "$U"; mkdir -p "$U/home/.config/opencode"
+    ln -s "$PREFIX/glibc" "$U/glibc"
+    printf '{"apiKey":"keep-me","model":"x"}\n' >"$U/home/.config/opencode/config.json"
+    CFG="$(h "$U/home/.config/opencode/config.json")"
+    HOME="$U/home" bash "$REPO/install-opencode-termux.sh" --prefix "$U" --version 2.1.4 \
+        >"$U/install.log" 2>&1
+    chk "2.1.4 installed" "opencode v2.1.4" \
+        "$(PREFIX="$U" HOME="$U/home" "$U/bin/opencode" --version 2>&1 | head -1)"
+    out="$("$U/bin/docxa-opencode" check --prefix "$U" 2>&1)"; rc=$?
+    chk "detects the newer build" 10 "$rc"
+    "$U/bin/docxa-opencode" update-opencode --prefix "$U" >"$U/up.log" 2>&1; rc=$?
+    chk "upgrade exit" 0 "$rc"
+    chk "launcher now on 2.5.1" "opencode v2.5.1" \
+        "$(PREFIX="$U" HOME="$U/home" "$U/bin/opencode" --version 2>&1 | head -1)"
+    chk "old build preserved"      yes "$([ -x "$U/lib/opencode-214/opencode" ] && echo yes || echo no)"
+    chk "new build in its own dir" yes "$([ -x "$U/lib/opencode-251/opencode" ] && echo yes || echo no)"
+    chk "state records 2.5.1" "2.5.1" "$(field "$U/etc/docxa-opencode/state.json" opencode_version)"
+    chk "previous launcher backed up" 1 "$(ls "$U"/bin/opencode.bak-* 2>/dev/null | wc -l | tr -d ' ')"
+    chk "config untouched" "$CFG" "$(h "$U/home/.config/opencode/config.json")"
+    "$U/bin/docxa-opencode" update-opencode 2.1.4 --prefix "$U" >"$U/back.log" 2>&1
+    chk "switch back works" "opencode v2.1.4" \
+        "$(PREFIX="$U" HOME="$U/home" "$U/bin/opencode" --version 2>&1 | head -1)"
+    chk "both builds still there" 2 "$(ls -d "$U"/lib/opencode-*/opencode 2>/dev/null | wc -l | tr -d ' ')"
+    chk "config still untouched" "$CFG" "$(h "$U/home/.config/opencode/config.json")"
+else
+    chk "skipped (set DOCXA_TEST_UPGRADE=1 to install and upgrade real OpenCode builds)" 0 0
+fi
 
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
