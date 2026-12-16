@@ -8,7 +8,7 @@ compatibility layer, the version manifest, and a self-updating release system.
 
 | | |
 |---|---|
-| **DOCXA package version** | `1.0.7` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
+| **DOCXA package version** | `1.0.8` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
 | **OpenCode versions offered** | v2.1.4 (stable legacy, default) · v2.5.1 (latest upstream) |
 | **Platform** | native Termux, aarch64 / ARM64, Android 7+ |
 | **Runtime** | Android bionic for Termux itself; GNU glibc isolated under `$PREFIX/glibc` for OpenCode |
