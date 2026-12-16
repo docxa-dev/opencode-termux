@@ -208,6 +208,20 @@ Input validation and error messages for explicit versions.
 
 - `scripts/test-update-system.sh` case 12 covers both: bad arguments are rejected with a readable
   message, an uninstalled prefix exits 20 for `update` *and* `rollback`, and nothing is created.
+  (The rewritten case actually shipped in 1.0.10 — the edit that was meant to land here did not
+  apply, and 1.0.9 went out with the broken case still in place.)
+
+## [1.0.10] — 2026-12-16 — DOCXA package
+
+Test-script completion. No runtime change from 1.0.9.
+
+### Fixed
+
+- `scripts/test-update-system.sh` case 12 used an undefined `$CLI` variable and two helpers that do
+  not exist (`pass`/`fail`), so it printed PASS lines from a command that never ran and checked
+  `missing package` against a shell error rather than the CLI. It now runs the repository CLI with
+  `$CLI_SRC`, uses a real `chk_has` helper to assert the message text, and expects exit 20 from
+  `update` and `rollback` on an uninstalled prefix.
 
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 

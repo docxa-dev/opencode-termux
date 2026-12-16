@@ -25,6 +25,9 @@ PASS=0; FAIL=0
 chk()   { if [ "$2" = "$3" ]; then printf '  PASS  %s\n' "$1"; PASS=$((PASS+1));
           else printf '  FAIL  %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; FAIL=$((FAIL+1)); fi; }
 hdr()   { printf '\n=== %s ===\n' "$*"; }
+chk_has() {  # chk_has <label> <text-that-must-appear> <haystack>
+    if printf '%s' "$3" | grep -qi -- "$2"; then printf '  PASS  %s\n' "$1"; PASS=$((PASS+1));
+    else printf '  FAIL  %s\n        wanted /%s/ in:\n%s\n' "$1" "$2" "$3"; FAIL=$((FAIL+1)); fi; }
 h()     { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 field() { sed -n "s/.*\"$2\": \"\{0,1\}\([^\",]*\)\"\{0,1\}.*/\1/p" "$1" | head -n1; }
 
@@ -237,21 +240,20 @@ fi
 
 # =================================================================== 12. argument validation
 hdr "12. bad input is rejected with a readable message"
-B="$S/bad"; mkdir -p "$B"
+B="$S/bad"; mkdir -p "$B/bin"
 run_bad() {  # run_bad <label> <expected-exit> <expected-text> <args...>
-    local label="$1" want="$2" text="$3"; shift 3
-    out="$("$CLI" "$@" 2>&1)"; rc=$?
+    local label="$1" want="$2" text="$3" out rc; shift 3
+    out="$("$CLI_SRC" "$@" 2>&1)"; rc=$?
     chk "$label -> exit $want" "$want" "$rc"
-    printf '%s' "$out" | grep -qi -- "$text" && pass "$label named the cause" \
-        || fail "$label named the cause" "wanted /$text/" "$out"
+    chk_has "$label named the cause" "$text" "$out"
 }
-run_bad "version 'banana'"        1 "not a version"   update --prefix "$B" --version banana --dry-run
-run_bad "with-opencode 'nope'"    1 "not a version"   update --prefix "$B" --with-opencode nope --dry-run
-run_bad "unknown option"          1 "unknown option"  update --prefix "$B" --nonsense
-run_bad "unknown command"         1 "unknown command" frobnicate
-run_bad "missing package"        20 "not installed"   update --prefix "$B"
-run_bad "rollback with no backup" 1 "no backup"       rollback --prefix "$B"
-chk "nothing was created" "" "$(ls -A "$B" 2>/dev/null)"
+run_bad "package version 'banana'"    1 "not a version"   update --prefix "$B" --version banana --dry-run
+run_bad "with-opencode 'nope'"        1 "not a version"   update --prefix "$B" --with-opencode nope --dry-run
+run_bad "unknown option"              1 "unknown option"  update --prefix "$B" --nonsense
+run_bad "unknown command"             1 "unknown command" frobnicate
+run_bad "update, nothing installed"  20 "not installed"  update --prefix "$B"
+run_bad "rollback, nothing installed" 20 "not installed" rollback --prefix "$B"
+chk "nothing was created" "" "$(find "$B" -mindepth 1 ! -name bin)"
 
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
