@@ -211,6 +211,14 @@ Input validation and error messages for explicit versions.
   (The rewritten case actually shipped in 1.0.10 — the edit that was meant to land here did not
   apply, and 1.0.9 went out with the broken case still in place.)
 
+## Unreleased — DOCXA package
+
+### Fixed
+
+- `scripts/release.sh` now stops the release-notes extract at the next `## ` heading. The old guard
+  only stopped at `## [`, so every release published since 2.5.1 carried the whole rest of the
+  changelog — including sections for older versions — in its notes.
+
 ## [1.0.10] — 2026-12-16 — DOCXA package
 
 Test-script completion. No runtime change from 1.0.9.

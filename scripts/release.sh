@@ -124,7 +124,7 @@ else
         if grep -q "^## \[$VER\]" CHANGELOG.md; then
             awk -v v="$VER" '
                 $0 ~ ("^## \\[" v "\\]") {found=1; next}
-                found && /^## \[/ {exit}
+                found && /^## / {exit}
                 found {print}
             ' CHANGELOG.md
         else
