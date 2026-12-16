@@ -52,7 +52,7 @@ STATE="$SBX/etc/docxa-opencode/state.json"
 hdr "1. --cli-only adoption of an existing installation"
 bash "$REPO/install-opencode-termux.sh" --prefix "$SBX" --cli-only >"$S/1.log" 2>&1
 chk "installer exit code" 0 $?
-grep -q "not DOCXA-managed" "$S/1.log" && chk "foreign launcher recognised" yes yes || chk "foreign launcher recognised" yes no
+grep -q "not written by DOCXA" "$S/1.log" && chk "foreign launcher recognised" yes yes || chk "foreign launcher recognised" yes no
 chk "CLI installed"          yes "$([ -x "$SBX/bin/docxa-opencode" ] && echo yes || echo no)"
 chk "package version"        "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
 chk "state written"          "$PKGVER" "$(field "$STATE" docxa_package_version)"

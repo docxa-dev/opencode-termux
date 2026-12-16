@@ -104,6 +104,20 @@ Fixes three defects that the end-to-end update tests found in 1.0.0, and ships t
   a payload with a broken script, and the release tool refusing to reuse a tag. It prints a
   PASS/FAIL summary and exits non-zero on failure.
 
+## [1.0.2] — 2026-12-16 — DOCXA package
+
+One fix, found by adopting a real hand-written launcher.
+
+### Fixed
+
+- **A launcher we did not write could be claimed as DOCXA-managed.** `--cli-only` treated *any*
+  launcher it could read a version out of as ours, which would have let a later `--relaunch`
+  overwrite a hand-written launcher. Ownership is now decided by the marker our template writes
+  (`Rendered by install-opencode-termux.sh`), never by the version string.
+- Version detection now accepts both forms in the wild — our rendered `OpenCode 2.5.1 launcher`
+  and the hand-written `OpenCode v2.2.6 launcher` — so `status` reports the real OpenCode version
+  even for an installation the package only adopted.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

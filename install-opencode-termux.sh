@@ -148,7 +148,15 @@ EOF
 detect_launcher_version() {
     local l="$TARGET_PREFIX/bin/opencode"
     [ -f "$l" ] || { printf ''; return; }
-    sed -n 's/.*OpenCode \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) launcher.*/\1/p' "$l" | head -n1
+    # our rendered template writes "OpenCode 2.5.1 launcher"; hand-written launchers
+    # in the wild use "OpenCode v2.2.6 launcher" — accept both
+    sed -n 's/.*OpenCode v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) launcher.*/\1/p' "$l" | head -n1
+}
+# Did WE render this launcher, or did the user write it? Owning a launcher we did not
+# write would let --relaunch overwrite their work, so the marker decides, not the version.
+launcher_is_docxa() {
+    local l="$TARGET_PREFIX/bin/opencode"
+    [ -f "$l" ] && grep -q 'Rendered by install-opencode-termux.sh' "$l"
 }
 detect_launcher_subdir() {
     local l="$TARGET_PREFIX/bin/opencode"
@@ -260,12 +268,12 @@ ok "package manager present: pkg + dpkg"
 if [ "$CLI_ONLY" = "true" ]; then
     msg "[2/2] DOCXA package files"
     L_VER="$(detect_launcher_version)"; L_SUB="$(detect_launcher_subdir)"; L_PORT="$(detect_launcher_port)"
-    if [ -n "$L_VER" ]; then
-        ok "existing launcher: OpenCode v$L_VER (lib/$L_SUB, port ${L_PORT:-?})"
+    if [ -f "$TARGET_PREFIX/bin/opencode" ] && launcher_is_docxa; then
+        ok "existing launcher: OpenCode ${L_VER:+v$L_VER }(lib/$L_SUB, port ${L_PORT:-?}) — DOCXA-managed"
         install_package "$L_VER" "$L_SUB" "$L_PORT" "true"
     elif [ -f "$TARGET_PREFIX/bin/opencode" ]; then
-        ok "existing launcher is not DOCXA-managed — it will be left exactly as it is"
-        install_package "" "$L_SUB" "$L_PORT" "false"
+        ok "existing launcher: OpenCode ${L_VER:+v$L_VER }(lib/${L_SUB:-?}) — not written by DOCXA, left exactly as it is"
+        install_package "$L_VER" "$L_SUB" "$L_PORT" "false"
     else
         install_package "" "" "" "false"
     fi
