@@ -164,9 +164,12 @@ detect_launcher_subdir() {
     sed -n 's|.*lib/\(opencode-[0-9][0-9]*\)/opencode.*|\1|p' "$l" | head -n1
 }
 detect_launcher_port() {
-    local l="$TARGET_PREFIX/bin/opencode"
+    local l="$TARGET_PREFIX/bin/opencode" p
     [ -f "$l" ] || { printf ''; return; }
-    sed -n 's/.*OPENCODE_PORT:-\([0-9][0-9]*\).*/\1/p' "$l" | head -n1
+    # our template: PORT="${OPENCODE_PORT:-43198}";   hand-written: PORT=43197
+    p="$(sed -n 's/.*OPENCODE_PORT:-\([0-9][0-9]*\)}.*/\1/p' "$l" | head -n1)"
+    [ -n "$p" ] || p="$(sed -n 's/^PORT="\{0,1\}\([0-9][0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' "$l" | head -n1)"
+    printf '%s' "$p"
 }
 
 # install_package <opencode-version> <bin-subdir> <port> <launcher-managed>

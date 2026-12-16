@@ -118,6 +118,19 @@ One fix, found by adopting a real hand-written launcher.
   and the hand-written `OpenCode v2.2.6 launcher` — so `status` reports the real OpenCode version
   even for an installation the package only adopted.
 
+## [1.0.3] — 2026-12-16 — DOCXA package
+
+Presentation fixes for adopted installations.
+
+### Changed
+
+- `status` shows the OpenCode version for an installation whose launcher DOCXA did not write,
+  instead of only pointing at `opencode --version`. It also omits the service port when the
+  package did not record one, rather than printing "unknown".
+- Port detection now understands both launcher styles — the template's
+  `PORT="${OPENCODE_PORT:-43198}"` and the hand-written `PORT=43197` — so an adopted installation
+  records its real port.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

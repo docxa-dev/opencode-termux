@@ -360,13 +360,15 @@ status_cmd() {
     if [ -f "$launcher" ]; then
         if [ "$(state_field launcher_managed)" = "true" ]; then
             ok "OpenCode:          v$ocver  (launcher DOCXA-managed)"
+        elif [ -n "$ocver" ]; then
+            ok "OpenCode:          v$ocver  (launcher not DOCXA-managed — left as it is)"
         else
             ok "OpenCode:          launcher → lib/${subdir:-?} (not DOCXA-managed)"
             step "run 'opencode --version' for the authoritative OpenCode version"
         fi
         step "launcher:          $launcher"
         local s_port; s_port="$(state_field port)"
-        step "service port:      ${s_port:-unknown}"
+        [ -n "$s_port" ] && step "service port:      $s_port"
     else
         warn "OpenCode:          no launcher at $launcher (package-only installation)"
     fi
