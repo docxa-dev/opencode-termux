@@ -4,6 +4,52 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/) for its own releases and mirrors the upstream OpenCode
 version in the release tag.
 
+## [2.5.1] — 2026-12-16 (multi-version support)
+
+Adds a second installable version and makes versions a data concern, not a code concern. OpenCode
+**v2.1.4 is untouched and remains the default**; nothing about its payload or install path changed.
+
+### Added
+
+- **`versions.tsv`** — the manifest of installable versions. Adding a row is the only change needed to
+  offer a new version. Rows are either `repo-release` (asset on this repository's releases) or
+  `upstream-release` (asset from the official `sst/opencode` release).
+- **OpenCode v2.5.1** (current upstream latest) installable as a second option:
+  `--version 2.5.1` or menu choice 2. Installed from the official `opencode-linux-arm64.tar.gz` with
+  SHA-256 verification, run through Termux's glibc loader.
+- **`--version latest`** — asks the GitHub API for the newest official release at install time and
+  installs it, verifying against that release's own `SHA256SUMS`. Unlisted future versions work
+  without touching the installer.
+- **Interactive version menu** when stdin is a terminal; `--version`, `--list` for scripted use.
+- **`launcher/opencode.template`** — one launcher template, rendered per version with its own binary
+  directory and service port. Replaces the single hardcoded `launcher/opencode`.
+- **`docs/VERSIONS.md`** — how to add or update a version, and which upstream asset to use.
+
+### Changed
+
+- The installer is now 6 steps (preflight → version → GLIBC → payload → install → verify) and reports
+  the source of the payload (this repo's asset vs upstream) in its summary.
+- `scripts/verify-install.sh` detects the installed version from the rendered launcher instead of
+  assuming 2.1.4.
+- Installing a different version only replaces `$PREFIX/bin/opencode` and adds a new binary directory;
+  older versions stay installed, so switching is a `--version` run.
+
+### Investigated and rejected
+
+- **`opencode-linux-arm64-musl.tar.gz`**: despite the name it is dynamically linked, requiring
+  `/lib/ld-musl-aarch64.so.1` and `libstdc++.so.6`. Termux provides neither a musl loader nor a
+  musl-linked libstdc++, so this build cannot be made to run natively without building a musl
+  toolchain. The glibc asset is used instead; see `docs/VERSIONS.md`.
+
+### Verified
+
+- v2.5.1 launched on Termux (`opencode v2.5.1`), background service listens, and a real client
+  round-trip succeeds (`models` returns the model list).
+- Fresh installs of v2.5.1 and v2.1.4 into isolated prefixes; version switch 2.1.4 → 2.5.1 with both
+  binary directories retained; launcher reports the selected version in both cases.
+- `--list`, `--dry-run` (default and `--version latest`), the interactive menu, and rejection of an
+  invalid version string.
+
 ## [2.1.4] — 2026-12-16 (installer automation audit)
 
 Audit of the GLIBC handling in `install-opencode-termux.sh` against the intended sequence

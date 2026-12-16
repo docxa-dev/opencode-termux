@@ -1,6 +1,15 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # DOCXA OpenCode Termux installer
-# Installs OpenCode v2.1.4 on NATIVE Termux (Android/bionic host, glibc runtime).
+# Installs OpenCode on NATIVE Termux (Android/bionic host, glibc runtime) and lets you
+# choose which version to install.
+#
+# Versions come from versions.tsv, a TSV manifest that ships next to this script.
+# Adding a row there is all it takes to offer a new version — there is no
+# version-specific code here. Two kinds of row exist:
+#   repo-release      an asset attached to this repository's GitHub release
+#   upstream-release  an asset from the official sst/opencode release
+# `--version latest` asks GitHub for the newest official release at install time, so
+# brand-new versions work without editing this script or re-publishing anything.
 #
 # GLIBC — the documented sequence, performed automatically on a real Termux prefix:
 #     pkg update
@@ -17,11 +26,13 @@
 # loader. Nothing is installed as root and no system library is overwritten.
 #
 # Usage: bash install-opencode-termux.sh [options]
+#   --version SPEC      version to install: 2.5.1, latest, or omit for an interactive menu
+#   --list              list the versions offered by versions.tsv, then exit
 #   --prefix DIR        install into DIR instead of $PREFIX (for testing)
-#   --tarball PATH      use a local payload tarball (otherwise repo-local, then the release)
-#   --dry-run           audit the environment and GLIBC state only; change nothing
+#   --tarball PATH      use a local payload tarball (repo-release versions only)
+#   --dry-run           audit environment, version and GLIBC state only; change nothing
 #   --bundled-glibc     use the glibc runtime inside the payload instead of pkg packages
-#   --no-bundled-glibc  never fall back to the bundled runtime; fail instead
+#   --no-bundled-glibc  never fall back to a bundled runtime; fail instead
 #   --skip-glibc        do not touch the GLIBC stack (you promise it is present)
 #   --force             reinstall even if a launcher is already present
 #   --no-verify         skip the post-install version check
@@ -29,13 +40,17 @@
 
 set -euo pipefail
 
-VERSION="2.1.4"
-BIN_SUBDIR="opencode-214"
-ASSET="opencode-termux-backup-20261102-152451.tar.gz"
-RELEASE_URL="https://github.com/docxa-dev/opencode-termux/releases/download/v${VERSION}/${ASSET}"
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MANIFEST="$SCRIPT_DIR/versions.tsv"
+TEMPLATE="$SCRIPT_DIR/launcher/opencode.template"
+UPSTREAM_REPO="sst/opencode"
+REPO_SLUG="docxa-dev/opencode-termux"
+UPSTREAM_ASSET="opencode-linux-arm64.tar.gz"
+AUTO_PORT="43198"
+CACHE="${HOME:-/data/data/com.termux/files/home}/.cache/opencode-termux"
+
 TARGET_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+V_SPEC=""
 TARBALL=""
 SKIP_GLIBC="false"
 BUNDLED_GLIBC="auto"   # auto | true | false(never)
@@ -43,6 +58,8 @@ FORCE="false"
 VERIFY="true"
 DRY_RUN="false"
 GLIBC_MODE="unknown"
+LIST_ONLY="false"
+V_VER="" V_CHANNEL="" V_LABEL="" V_SUBDIR="" V_PORT="" V_KIND="" V_ASSET="" V_SHA="" V_NOTES=""
 
 msg()  { printf '%s\n' "$*"; }
 ok()   { printf '  ✓ %s\n' "$*"; }
@@ -52,36 +69,32 @@ die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix)          TARGET_PREFIX="${2:?--prefix needs a directory}"; shift 2 ;;
-        --tarball)         TARBALL="${2:?--tarball needs a path}"; shift 2 ;;
-        --dry-run)         DRY_RUN="true"; shift ;;
-        --bundled-glibc)   BUNDLED_GLIBC="true"; shift ;;
+        --version)          V_SPEC="${2:?--version needs a value}"; shift 2 ;;
+        --list)             LIST_ONLY="true"; shift ;;
+        --prefix)           TARGET_PREFIX="${2:?--prefix needs a directory}"; shift 2 ;;
+        --tarball)          TARBALL="${2:?--tarball needs a path}"; shift 2 ;;
+        --dry-run)          DRY_RUN="true"; shift ;;
+        --bundled-glibc)    BUNDLED_GLIBC="true"; shift ;;
         --no-bundled-glibc) BUNDLED_GLIBC="false"; shift ;;
-        --skip-glibc)      SKIP_GLIBC="true"; shift ;;
-        --force)           FORCE="true"; shift ;;
-        --no-verify)       VERIFY="false"; shift ;;
-        -h|--help)         sed -n '/^# Usage:/,/^#   -h/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *)                 die "unknown option: $1 (try --help)" ;;
+        --skip-glibc)       SKIP_GLIBC="true"; shift ;;
+        --force)            FORCE="true"; shift ;;
+        --no-verify)        VERIFY="false"; shift ;;
+        -h|--help)          sed -n '/^# Usage:/,/^#   -h/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *)                  die "unknown option: $1 (try --help)" ;;
     esac
 done
 
+[ -f "$MANIFEST" ] || die "version manifest not found: $MANIFEST (is the repository complete?)"
 IS_REAL_PREFIX="false"
 [ "$TARGET_PREFIX" = "${PREFIX:-/data/data/com.termux/files/usr}" ] && IS_REAL_PREFIX="true"
-
 GLIBC_DIR="$TARGET_PREFIX/glibc"
 GLIBC_LD="$GLIBC_DIR/bin/ld.so"
 GLIBC_LIB="$GLIBC_DIR/lib"
-PKG_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-
-msg "DOCXA OpenCode Termux installer — OpenCode v${VERSION}"
-msg "Target prefix: $TARGET_PREFIX"
-[ "$DRY_RUN" = "true" ] && msg "Mode: DRY RUN (audit only, nothing will be changed)"
-msg ""
 
 # =============================================================== helpers
 pkg_installed()    { dpkg -s "$1" >/dev/null 2>&1; }
 pkg_available()    { apt-cache policy "$1" 2>/dev/null | grep -qE 'Candidate: [0-9]'; }
-refresh_index() {   # bounded retry; returns non-zero on failure
+refresh_index() {
     local attempt=1
     while [ "$attempt" -le 2 ]; do
         apt update -o Acquire::Retries=2 >/dev/null 2>&1 && return 0
@@ -90,44 +103,48 @@ refresh_index() {   # bounded retry; returns non-zero on failure
     done
     return 1
 }
-install_pkg() {     # install_pkg <name>; returns non-zero on failure
-    pkg install -y "$1"
+install_pkg() { pkg install -y "$1"; }
+
+manifest_rows()    { grep -v '^#' "$MANIFEST" | grep -v '^[[:space:]]*$' | tail -n +2; }
+manifest_row()     { manifest_rows | awk -F'\t' -v v="$1" '$1==v {print; exit}'; }
+manifest_default() { manifest_rows | head -n1 | cut -f1; }
+http_get() {  # http_get <url> <outfile> (quiet)
+    if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+    else return 1; fi
 }
+download() {  # download <url> <outfile> (progress, resumable)
+    if command -v curl >/dev/null 2>&1; then curl -fL --retry 3 -C - -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then wget -c -O "$2" "$1"
+    else die "neither curl nor wget is available"; fi
+}
+sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 STAGE="$(mktemp -d)"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
-ensure_payload() {
-    [ -n "$TARBALL" ] && [ -f "$TARBALL" ] && return 0
-    [ -n "$TARBALL" ] || TARBALL="$SCRIPT_DIR/$ASSET"
-    if [ ! -f "$TARBALL" ]; then
-        for cand in "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz; do
-            [ -f "$cand" ] && { TARBALL="$cand"; break; }
-        done
-    fi
-    if [ ! -f "$TARBALL" ]; then
-        msg "  payload not found locally — downloading from the GitHub release"
-        if command -v curl >/dev/null 2>&1; then
-            curl -fL --retry 3 -o "$SCRIPT_DIR/$ASSET" "$RELEASE_URL" \
-                || die "payload download failed (network?) — fetch it manually and pass --tarball"
-        elif command -v wget >/dev/null 2>&1; then
-            wget -O "$SCRIPT_DIR/$ASSET" "$RELEASE_URL" \
-                || die "payload download failed (network?) — fetch it manually and pass --tarball"
-        else
-            die "neither curl nor wget available to download the payload"
-        fi
-        TARBALL="$SCRIPT_DIR/$ASSET"
-    fi
-    gzip -t "$TARBALL" || die "payload is not a valid gzip archive"
-}
+msg "DOCXA OpenCode Termux installer"
+msg "Target prefix: $TARGET_PREFIX"
+[ "$DRY_RUN" = "true" ] && msg "Mode: DRY RUN (audit only, nothing will be changed)"
+msg ""
+
+# ------------------------------------------------------------- list only
+if [ "$LIST_ONLY" = "true" ]; then
+    printf '%-9s %-14s %-13s %s\n' VERSION CHANNEL BIN_DIR DESCRIPTION
+    manifest_rows | while IFS=$'\t' read -r ver chan label subdir port kind asset sha notes; do
+        printf '%-9s %-14s %-13s %s\n' "v$ver" "$chan" "$subdir" "$label"
+    done
+    printf '\n  --version latest   ask GitHub for the newest official release at install time\n'
+    exit 0
+fi
 
 # =============================================================== preflight
-msg "[1/5] Preflight"
+msg "[1/6] Preflight"
 [ -n "${PREFIX:-}" ] || die "PREFIX is not set — this must run inside Termux."
 case "$(uname -m)" in
-    aarch64|arm64) ok "architecture: $(uname -m) (aarch64 payload)" ;;
-    *) die "architecture is $(uname -m) — the OpenCode payload is aarch64 only; refusing to install" ;;
+    aarch64|arm64) ok "architecture: $(uname -m)" ;;
+    *) die "architecture is $(uname -m) — only aarch64 builds are offered; refusing to install" ;;
 esac
 if [ -n "${PROOT_TMP_DIR:-}" ] || grep -qa 'proot' /proc/1/cmdline 2>/dev/null; then
     die "proot detected — this package targets NATIVE Termux (bionic), not a proot distro"
@@ -143,10 +160,76 @@ command -v pkg    >/dev/null 2>&1 || die "'pkg' not found — is this really Ter
 command -v dpkg   >/dev/null 2>&1 || die "'dpkg' not found — is this really Termux?"
 ok "package manager present: pkg + dpkg"
 
-# ================================================================ glibc
-msg "[2/5] GLIBC runtime"
-# State we want at the end: a working loader + libraries under $GLIBC_DIR, with
-# the packages that own them, without touching Android's bionic libc.
+# ================================================================ version
+msg "[2/6] Version"
+DEFAULT_V="$(manifest_default)"
+if [ -z "$V_SPEC" ]; then
+    if [ -t 0 ] || [ "${OPENCODE_MENU:-}" = "always" ]; then
+        msg ""
+        msg "  Which OpenCode version do you want to install?"
+        msg ""
+        n=0
+        while IFS=$'\t' read -r ver chan label subdir port kind asset sha notes; do
+            n=$((n+1))
+            [ "$ver" = "$DEFAULT_V" ] && def=" [default]" || def=""
+            msg "    $n) v$ver — $label$def"
+        done < <(manifest_rows)
+        latest_opt=$((n+1))
+        msg "    $latest_opt) latest — auto-detect the newest official release now"
+        msg ""
+        printf '  Choice [1]: '
+        read -r choice || choice=""
+        case "$choice" in
+            ""|1)          V_SPEC="$DEFAULT_V" ;;
+            "$latest_opt") V_SPEC="latest" ;;
+            *[!0-9]*)      V_SPEC="$choice" ;;
+            *)             V_SPEC="$(manifest_rows | sed -n "${choice}p" | cut -f1)" ;;
+        esac
+        msg ""
+        [ -n "$V_SPEC" ] || die "no version selected"
+    else
+        V_SPEC="$DEFAULT_V"
+        msg "  no --version given and stdin is not a terminal — using the default v$V_SPEC"
+    fi
+fi
+
+if [ "$V_SPEC" = "latest" ]; then
+    step "asking GitHub for the newest official $UPSTREAM_REPO release"
+    tag=""
+    if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+        if http_get "https://api.github.com/repos/$UPSTREAM_REPO/releases/latest" "$STAGE/latest.json" 2>/dev/null; then
+            tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/latest.json" | head -n1)"
+        fi
+    fi
+    if [ -n "$tag" ]; then
+        V_SPEC="${tag#v}"
+        ok "newest official release: v$V_SPEC"
+    else
+        warn "could not reach the GitHub API — falling back to the newest entry in versions.tsv"
+        V_SPEC="$(manifest_rows | tail -n1 | cut -f1)"
+        ok "using v$V_SPEC"
+    fi
+fi
+
+ROW="$(manifest_row "$V_SPEC" || true)"
+if [ -n "$ROW" ]; then
+    IFS=$'\t' read -r V_VER V_CHANNEL V_LABEL V_SUBDIR V_PORT V_KIND V_ASSET V_SHA V_NOTES <<<"$ROW"
+    ok "v$V_VER — $V_LABEL"
+    step "source: $([ "$V_KIND" = repo-release ] && echo "release asset on $REPO_SLUG" || echo "official $UPSTREAM_REPO release")"
+else
+    case "$V_SPEC" in
+        [0-9]*.[0-9]*) : ;;
+        *) die "'$V_SPEC' is neither a known version nor a version number (try --list)" ;;
+    esac
+    V_VER="$V_SPEC"; V_CHANNEL="custom"; V_LABEL="Official build v$V_VER (not in versions.tsv)"
+    V_SUBDIR="opencode-$(printf '%s' "$V_VER" | tr -cd '0-9')"
+    V_PORT="$AUTO_PORT"; V_KIND="upstream-release"; V_ASSET="$UPSTREAM_ASSET"; V_SHA=""
+    warn "v$V_VER is not listed in versions.tsv — installing straight from the official release"
+fi
+ok "binary dir: lib/$V_SUBDIR   service port: $V_PORT"
+
+# ================================================================== glibc
+msg "[3/6] GLIBC runtime"
 glibc_state() {
     local s="absent"
     if [ -x "$GLIBC_LD" ] && [ -f "$GLIBC_LIB/libc.so.6" ]; then s="ready"
@@ -157,6 +240,13 @@ glibc_state() {
 
 use_bundled() {
     local why="$1"
+    if [ "$V_KIND" != "repo-release" ]; then
+        die "GLIBC setup failed ($why).
+  v$V_VER is an official upstream build and carries no bundled glibc runtime, so there is
+  nothing to fall back to. Fix the packages and re-run:
+      pkg update && pkg install glibc-repo && pkg install glibc-runner
+  (v2.1.4 is the version whose payload can supply a bundled glibc runtime.)"
+    fi
     if [ "$BUNDLED_GLIBC" = "false" ]; then
         die "GLIBC setup failed ($why) and --no-bundled-glibc was given.
   Fix the package install and re-run, or allow the bundled runtime (drop --no-bundled-glibc).
@@ -168,9 +258,14 @@ use_bundled() {
         return 0
     fi
     warn "falling back to the bundled glibc runtime ($why)"
-    ensure_payload
+    local tb="$TARBALL"
+    [ -n "$tb" ] || tb="$SCRIPT_DIR/$V_ASSET"
+    if [ -z "$tb" ] || [ ! -f "$tb" ]; then
+        tb="$(ls -t "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
+    fi
+    [ -n "$tb" ] && [ -f "$tb" ] || die "bundled runtime requested but no repo-release payload is available"
     step "extracting usr/glibc from the payload (~459 MB, original backup behaviour)"
-    tar -xzf "$TARBALL" -C "$STAGE" "usr/glibc" || die "payload has no usr/glibc tree"
+    tar -xzf "$tb" -C "$STAGE" "usr/glibc" || die "payload has no usr/glibc tree"
     mkdir -p "$GLIBC_DIR"
     cp -a "$STAGE/usr/glibc/." "$GLIBC_DIR/"
     [ -x "$GLIBC_LD" ] || die "bundled glibc did not provide $GLIBC_LD"
@@ -197,7 +292,13 @@ elif [ "$STATE" = "ready" ]; then
 elif [ "$BUNDLED_GLIBC" = "true" ]; then
     use_bundled "explicit --bundled-glibc"
 elif [ "$IS_REAL_PREFIX" != "true" ]; then
-    use_bundled "custom prefix ($TARGET_PREFIX) — package installs target \$PREFIX only"
+    if [ "$V_KIND" = "repo-release" ]; then
+        use_bundled "custom prefix ($TARGET_PREFIX) — package installs target \$PREFIX only"
+    else
+        die "prefix $TARGET_PREFIX has no glibc runtime and v$V_VER carries none.
+  Install into the Termux prefix, point --prefix at one that has glibc, or use
+  --version 2.1.4 (its payload can supply a bundled glibc runtime)."
+    fi
 else
     # ---- automated package path (the documented three-command sequence) ----
     step "1. pkg update (refresh package lists)"
@@ -219,11 +320,12 @@ else
             ok "glibc-repo is available after refresh"
         else
             use_bundled "glibc-repo is not available from any enabled repository"
-            STATE="bypassed"
         fi
     fi
 
-    if [ "$STATE" != "bypassed" ]; then
+    if [ "$GLIBC_MODE" = "bundled" ]; then
+        warn "package path abandoned — continuing with the bundled runtime"
+    else
         if pkg_installed glibc-repo; then
             ok "glibc-repo already installed ($(dpkg-query -W -f='${Version}' glibc-repo 2>/dev/null)) — skipping"
         elif [ "$DRY_RUN" = "true" ]; then
@@ -232,55 +334,52 @@ else
             step "3. pkg install glibc-repo (enables the Termux GLIBC repo)"
             install_pkg glibc-repo || use_bundled "'pkg install glibc-repo' failed"
         fi
+    fi
 
-        # If the fallback already ran, skip the remaining package steps.
+    if [ "$GLIBC_MODE" = "bundled" ]; then
+        warn "package path abandoned — continuing with the bundled runtime"
+    else
+        if [ "$DRY_RUN" != "true" ] && ! pkg_available glibc; then
+            step "4. completing repository index update for the GLIBC repo"
+            refresh_index || warn "index refresh after glibc-repo failed"
+            pkg_available glibc || use_bundled "glibc still not available after enabling glibc-repo"
+        fi
+
+        if [ "$GLIBC_MODE" != "bundled" ]; then
+            step "5. pkg install glibc-runner (pulls in glibc + loader)"
+            if pkg_installed glibc-runner; then
+                ok "glibc-runner already installed ($(dpkg-query -W -f='${Version}' glibc-runner 2>/dev/null)) — skipping"
+            elif [ "$DRY_RUN" = "true" ]; then
+                step "   [dry-run] would run: pkg install glibc-runner"
+            else
+                install_pkg glibc-runner || use_bundled "'pkg install glibc-runner' failed"
+            fi
+        fi
+
         if [ "$GLIBC_MODE" = "bundled" ]; then
             warn "package path abandoned — continuing with the bundled runtime"
-        else
-            # The repo is enabled by glibc-repo's sources.list entry + its apt update.
-            if [ "$DRY_RUN" != "true" ] && ! pkg_available glibc; then
-                step "4. completing repository index update for the GLIBC repo"
-                refresh_index || warn "index refresh after glibc-repo failed"
-                pkg_available glibc || use_bundled "glibc still not available after enabling glibc-repo"
-            fi
-
-            if [ "$GLIBC_MODE" != "bundled" ]; then
-                step "5. pkg install glibc-runner (pulls in glibc + loader)"
-                if pkg_installed glibc-runner; then
-                    ok "glibc-runner already installed ($(dpkg-query -W -f='${Version}' glibc-runner 2>/dev/null)) — skipping"
-                elif [ "$DRY_RUN" = "true" ]; then
-                    step "   [dry-run] would run: pkg install glibc-runner"
-                else
-                    install_pkg glibc-runner || use_bundled "'pkg install glibc-runner' failed"
-                fi
-            fi
-
-            if [ "$GLIBC_MODE" = "bundled" ]; then
-                warn "package path abandoned — continuing with the bundled runtime"
-            elif [ "$DRY_RUN" != "true" ]; then
-                # ---- step 6: verify what actually landed ----
-                step "6. verify glibc, loader and runner"
-                if pkg_installed glibc; then
-                    ok "glibc package: $(dpkg-query -W -f='${Version}' glibc 2>/dev/null)"
-                else
-                    use_bundled "the 'glibc' package is not installed after glibc-runner"
-                fi
-                if [ "$GLIBC_MODE" != "bundled" ]; then
-                    if [ -x "$GLIBC_LD" ] && [ -f "$GLIBC_LIB/libc.so.6" ]; then
-                        ok "loader: $GLIBC_LD"
-                    else
-                        use_bundled "loader/libraries missing after package install"
-                    fi
-                fi
-                if command -v glibc-runner >/dev/null 2>&1; then
-                    ok "runner: $(command -v glibc-runner)"
-                else
-                    warn "glibc-runner command not on PATH (the loader above is what OpenCode uses)"
-                fi
-                [ "$GLIBC_MODE" = "unknown" ] && GLIBC_MODE="packages"
+        elif [ "$DRY_RUN" != "true" ]; then
+            step "6. verify glibc, loader and runner"
+            if pkg_installed glibc; then
+                ok "glibc package: $(dpkg-query -W -f='${Version}' glibc 2>/dev/null)"
             else
-                GLIBC_MODE="packages (dry-run)"
+                use_bundled "the 'glibc' package is not installed after glibc-runner"
             fi
+            if [ "$GLIBC_MODE" != "bundled" ]; then
+                if [ -x "$GLIBC_LD" ] && [ -f "$GLIBC_LIB/libc.so.6" ]; then
+                    ok "loader: $GLIBC_LD"
+                else
+                    use_bundled "loader/libraries missing after package install"
+                fi
+            fi
+            if command -v glibc-runner >/dev/null 2>&1; then
+                ok "runner: $(command -v glibc-runner)"
+            else
+                warn "glibc-runner command not on PATH (the loader above is what OpenCode uses)"
+            fi
+            [ "$GLIBC_MODE" = "unknown" ] && GLIBC_MODE="packages"
+        else
+            GLIBC_MODE="packages (dry-run)"
         fi
     fi
 fi
@@ -293,19 +392,82 @@ ok "glibc state: $STATE (mode: $GLIBC_MODE)"
 if [ "$DRY_RUN" = "true" ]; then
     msg ""
     msg "Dry run complete — nothing was installed or modified."
+    msg "Would install: OpenCode v$V_VER -> $TARGET_PREFIX/lib/$V_SUBDIR/"
     [ -e "$TARGET_PREFIX/bin/opencode" ] && msg "Existing launcher: $TARGET_PREFIX/bin/opencode" \
         || msg "Existing launcher: none (a real run would install it)"
     exit 0
 fi
 
 # ================================================================ payload
-msg "[3/5] Payload"
-ensure_payload
-ok "payload: $(basename "$TARBALL") ($(du -h "$TARBALL" | cut -f1))"
-ok "checksum checkable against SHA256SUMS in the repo"
+msg "[4/6] Payload v$V_VER"
+BINSTAGE=""
+if [ "$V_KIND" = "repo-release" ]; then
+    if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
+        TARBALL="$SCRIPT_DIR/$V_ASSET"
+        [ -f "$TARBALL" ] || TARBALL="$(ls -t "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
+    fi
+    if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
+        step "payload not found locally — downloading from the $REPO_SLUG release v$V_VER"
+        download "https://github.com/$REPO_SLUG/releases/download/v$V_VER/$V_ASSET" "$SCRIPT_DIR/$V_ASSET" \
+            || die "payload download failed — fetch $V_ASSET manually and pass --tarball"
+        TARBALL="$SCRIPT_DIR/$V_ASSET"
+    fi
+    gzip -t "$TARBALL" || die "payload is not a valid gzip archive"
+    if [ -n "$V_SHA" ]; then
+        got="$(sha256_of "$TARBALL")"
+        [ "$got" = "$V_SHA" ] \
+            && ok "sha256 verified: $got" \
+            || die "sha256 mismatch for $(basename "$TARBALL")
+  expected $V_SHA
+  got      $got"
+    fi
+    ok "payload: $(basename "$TARBALL") ($(du -h "$TARBALL" | cut -f1))"
+    tar -xzf "$TARBALL" -C "$STAGE" "usr/lib/$V_SUBDIR/opencode" || die "payload extraction failed"
+    BINSTAGE="$STAGE/usr/lib/$V_SUBDIR/opencode"
+    [ -f "$BINSTAGE" ] || die "payload lacks usr/lib/$V_SUBDIR/opencode"
+else
+    mkdir -p "$CACHE"
+    FILE="$CACHE/$V_ASSET"
+    if [ -f "$FILE" ] && [ -n "$V_SHA" ] && [ "$(sha256_of "$FILE")" = "$V_SHA" ]; then
+        ok "using cached $(basename "$FILE") (sha256 already verified)"
+    else
+        step "downloading the official aarch64 build for v$V_VER"
+        download "https://github.com/$UPSTREAM_REPO/releases/download/v$V_VER/$V_ASSET" "$FILE" \
+            || die "download failed for v$V_VER — does that release exist? is the network up?"
+    fi
+    got="$(sha256_of "$FILE")"
+    if [ -n "$V_SHA" ]; then
+        [ "$got" = "$V_SHA" ] || die "sha256 mismatch for $(basename "$FILE")
+  expected $V_SHA
+  got      $got
+  (delete $FILE and retry if the download was interrupted)"
+        ok "sha256 verified against versions.tsv: $got"
+    else
+        step "no pinned hash for v$V_VER — verifying against the release's SHA256SUMS"
+        if http_get "https://github.com/$UPSTREAM_REPO/releases/download/v$V_VER/SHA256SUMS" "$STAGE/SHA256SUMS" 2>/dev/null; then
+            exp="$(grep -E "[[:space:]]\*?${V_ASSET//./\\.}\$" "$STAGE/SHA256SUMS" | awk '{print $1}' | head -n1)"
+            if [ -n "$exp" ]; then
+                [ "$got" = "$exp" ] \
+                    && ok "sha256 verified against upstream SHA256SUMS: $got" \
+                    || die "sha256 mismatch against upstream SHA256SUMS
+  expected $exp
+  got      $got"
+            else
+                warn "upstream SHA256SUMS has no entry for $V_ASSET — could not verify"
+            fi
+        else
+            warn "could not fetch upstream SHA256SUMS — could not verify the download"
+        fi
+    fi
+    ok "payload: $(basename "$FILE") ($(du -h "$FILE" | cut -f1))"
+    tar -xzf "$FILE" -C "$STAGE" opencode || die "payload extraction failed"
+    BINSTAGE="$STAGE/opencode"
+    [ -f "$BINSTAGE" ] || die "payload does not contain an 'opencode' binary"
+fi
+[ -x "$BINSTAGE" ] || chmod +x "$BINSTAGE"
 
 # =============================================================== install
-msg "[4/5] Installing"
+msg "[5/6] Installing v$V_VER"
 if [ -e "$TARGET_PREFIX/bin/opencode" ]; then
     BACKUP="$TARGET_PREFIX/bin/opencode.bak-$(date +%Y%m%d-%H%M%S)"
     cp -p "$TARGET_PREFIX/bin/opencode" "$BACKUP"
@@ -313,23 +475,17 @@ if [ -e "$TARGET_PREFIX/bin/opencode" ]; then
     [ "$FORCE" = "true" ] || msg "  (the backup is kept either way; --force only suppresses this notice)"
 fi
 
-tar -xzf "$TARBALL" -C "$STAGE" "usr/lib/${BIN_SUBDIR}/opencode" || die "payload extraction failed"
-[ -f "$STAGE/usr/lib/${BIN_SUBDIR}/opencode" ] || die "payload lacks usr/lib/${BIN_SUBDIR}/opencode"
-
-mkdir -p "$TARGET_PREFIX/bin" "$TARGET_PREFIX/lib/${BIN_SUBDIR}"
-if [ -f "$SCRIPT_DIR/launcher/opencode" ]; then
-    install -m 0755 "$SCRIPT_DIR/launcher/opencode" "$TARGET_PREFIX/bin/opencode"
-    ok "launcher: repo launcher/opencode -> $TARGET_PREFIX/bin/opencode"
-else
-    tar -xzf "$TARBALL" -C "$STAGE" "usr/bin/opencode"
-    install -m 0755 "$STAGE/usr/bin/opencode" "$TARGET_PREFIX/bin/opencode"
-    ok "launcher: payload usr/bin/opencode -> $TARGET_PREFIX/bin/opencode"
-fi
-install -m 0755 "$STAGE/usr/lib/${BIN_SUBDIR}/opencode" "$TARGET_PREFIX/lib/${BIN_SUBDIR}/opencode"
-ok "binary:   $TARGET_PREFIX/lib/${BIN_SUBDIR}/opencode ($(du -h "$STAGE/usr/lib/${BIN_SUBDIR}/opencode" | cut -f1))"
+[ -f "$TEMPLATE" ] || die "launcher template missing: $TEMPLATE"
+mkdir -p "$TARGET_PREFIX/bin" "$TARGET_PREFIX/lib/$V_SUBDIR"
+sed -e "s/@@BIN_SUBDIR@@/$V_SUBDIR/g" -e "s/@@PORT@@/$V_PORT/g" -e "s/@@VERSION@@/$V_VER/g" \
+    "$TEMPLATE" > "$STAGE/launcher"
+install -m 0755 "$STAGE/launcher" "$TARGET_PREFIX/bin/opencode"
+ok "launcher: rendered launcher/opencode.template -> $TARGET_PREFIX/bin/opencode"
+install -m 0755 "$BINSTAGE" "$TARGET_PREFIX/lib/$V_SUBDIR/opencode"
+ok "binary:   $TARGET_PREFIX/lib/$V_SUBDIR/opencode ($(du -h "$BINSTAGE" | cut -f1))"
 
 # ================================================================ verify
-msg "[5/5] Verification"
+msg "[6/6] Verification"
 if [ "$VERIFY" != "true" ]; then
     warn "skipped (--no-verify)"
 elif [ ! -x "$GLIBC_LD" ]; then
@@ -337,18 +493,26 @@ elif [ ! -x "$GLIBC_LD" ]; then
 else
     GOT="$(env -u LD_PRELOAD TMPDIR="${TMPDIR:-$TARGET_PREFIX/tmp}" \
         "$GLIBC_LD" --library-path "$GLIBC_LIB" \
-        "$TARGET_PREFIX/lib/${BIN_SUBDIR}/opencode" --version 2>&1 | head -1 || true)"
+        "$TARGET_PREFIX/lib/$V_SUBDIR/opencode" --version 2>&1 | head -1 || true)"
     case "$GOT" in
-        *"v${VERSION}"*) ok "reported version: $GOT" ;;
-        *) die "version check failed — expected v${VERSION}, got: ${GOT:-<no output>}" ;;
+        *"v$V_VER"*) ok "reported version: $GOT" ;;
+        *) die "version check failed — expected v$V_VER, got: ${GOT:-<no output>}" ;;
     esac
     [ -f "$GLIBC_LIB/libc.so.6" ] && ok "host bionic libc untouched: glibc confined to $GLIBC_DIR"
 fi
 
 msg ""
-msg "✅ OpenCode v${VERSION} installed."
+msg "✅ OpenCode v$V_VER installed."
 msg "   GLIBC:   $GLIBC_MODE"
+msg "   Source:  $([ "$V_KIND" = repo-release ] && echo "this repository's release asset" || echo "official $UPSTREAM_REPO release")"
 msg "   Launch:  $TARGET_PREFIX/bin/opencode"
 msg "   Check:   opencode --version"
 msg ""
+msg "Installed versions under $TARGET_PREFIX/lib/:"
+for d in "$TARGET_PREFIX"/lib/opencode-*; do
+    [ -x "$d/opencode" ] || continue
+    printf '   v%s  (%s)\n' "$(basename "$d" | sed 's/^opencode-//')" "$(du -h "$d/opencode" | cut -f1)"
+done
+msg ""
+msg "Switch versions with --version <x.y.z>; list them with --list."
 msg "If 'opencode: command not found', ensure $TARGET_PREFIX/bin is in your PATH."

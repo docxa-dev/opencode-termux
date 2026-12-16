@@ -10,7 +10,7 @@ GLIBC setup instructions**, which the earlier backup shipped wrong.
 |---|---|
 | **Project** | DOCXA OpenCode Termux |
 | **Maintainer** | DOCXA (`docxa-dev`) |
-| **OpenCode version published** | **v2.1.4** |
+| **OpenCode versions** | **v2.1.4** (default, stable legacy) and **v2.5.1** (latest upstream) — see [`versions.tsv`](versions.tsv) |
 | **Platform** | Termux on Android (aarch64), **native — not proot / not a Linux distro** |
 | **Runtime requirement** | Termux GLIBC stack (see [GLIBC setup](#glibc-setup-corrected)) |
 | **License** | MIT |
@@ -161,29 +161,64 @@ bash install-opencode-termux.sh --dry-run     # audits only; installs and modifi
 ```bash
 git clone https://github.com/docxa-dev/opencode-termux.git
 cd opencode-termux
-bash install-opencode-termux.sh
+bash install-opencode-termux.sh          # asks which version to install
 ```
+
+### Which version do I get?
+
+The installer offers every version listed in [`versions.tsv`](versions.tsv):
+
+```
+  1) v2.1.4 — Stable Legacy Build (v2.1.4) [default]
+  2) v2.5.1 — Latest upstream build (v2.5.1)
+  3) latest — auto-detect the newest official release now
+```
+
+- **v2.1.4 — Stable Legacy Build.** The original packaged build, with its bundled glibc snapshot. It is
+  the default and it is kept working; nothing about it changes.
+- **v2.5.1 — Latest upstream build.** The current official OpenCode release, installed from
+  `sst/opencode`'s own aarch64 asset and run through Termux's glibc loader.
+- **latest** asks the GitHub API for the newest official release at install time, so new releases work
+  without this repository being updated.
+
+Non-interactive / scripted use:
+
+```bash
+bash install-opencode-termux.sh --list                    # show the versions on offer
+bash install-opencode-termux.sh --version 2.1.4           # stable legacy
+bash install-opencode-termux.sh --version 2.5.1           # latest upstream
+bash install-opencode-termux.sh --version latest          # resolve upstream, then install
+bash install-opencode-termux.sh --dry-run --version latest # audit only, install nothing
+```
+
+Switching versions later is another `--version` run: it replaces `$PREFIX/bin/opencode` and adds the
+new binary directory, **leaving previously installed versions in place**. Adding a future version is a
+one-line manifest change — see [`docs/VERSIONS.md`](docs/VERSIONS.md).
 
 What the installer does automatically, in order:
 
 1. checks it is on **native Termux** (aarch64, not proot, `pkg`+`dpkg` present, not run as root);
-2. runs **`pkg update`** (bounded retry; a mirror failure is reported and it continues on the existing index);
-3. checks whether **`glibc-repo` is available** in the index and refreshes once more if not;
-4. installs **`glibc-repo`** — unless already installed, in which case it is skipped;
-5. completes the **repository index update** the GLIBC repo needs (checks `glibc` is resolvable);
-6. installs **`glibc-runner`** — unless already installed (`glibc` arrives as its dependency);
-7. **verifies** the `glibc` package, the loader `$PREFIX/glibc/bin/ld.so` and the `glibc-runner` command;
-8. **backs up** an existing `$PREFIX/bin/opencode` before replacing it;
-9. installs the launcher and the OpenCode **v2.1.4** binary;
-10. runs `opencode --version` and asserts it reports **v2.1.4**, then prints a success/failure summary.
+2. resolves the version — menu, `--version`, or the GitHub API for `latest` — and verifies upstream
+   downloads against their SHA-256;
+3. runs **`pkg update`** (bounded retry; a mirror failure is reported and it continues on the existing index);
+4. checks whether **`glibc-repo` is available** in the index and refreshes once more if not;
+5. installs **`glibc-repo`** — unless already installed, in which case it is skipped;
+6. completes the **repository index update** the GLIBC repo needs (checks `glibc` is resolvable);
+7. installs **`glibc-runner`** — unless already installed (`glibc` arrives as its dependency);
+8. **verifies** the `glibc` package, the loader `$PREFIX/glibc/bin/ld.so` and the `glibc-runner` command;
+9. **backs up** an existing `$PREFIX/bin/opencode` before replacing it;
+10. downloads/verifies the payload, renders the launcher for that version, and installs the binary to
+    `$PREFIX/lib/opencode-<ver>/`;
+11. runs `opencode --version` and asserts it reports the version it installed, then summarises the
+    result and lists the versions you now have.
 
 If a required dependency cannot be installed, the installer says so explicitly. It then either uses
 the glibc runtime bundled in the payload (clearly announced, `GLIBC: bundled`) or, with
 `--no-bundled-glibc`, stops with a non-zero exit code. It never continues silently past a failed
 dependency, and it never writes over system libraries or needs root.
 
-Flags: `--dry-run`, `--prefix DIR`, `--tarball PATH`, `--bundled-glibc`, `--no-bundled-glibc`,
-`--skip-glibc`, `--force`, `--no-verify`.
+Flags: `--version SPEC`, `--list`, `--dry-run`, `--prefix DIR`, `--tarball PATH`, `--bundled-glibc`,
+`--no-bundled-glibc`, `--skip-glibc`, `--force`, `--no-verify`.
 
 ### Method B — manual GLIBC setup, then the installer
 
@@ -261,19 +296,26 @@ OpenCode v2.1.4 runs correctly **alongside a Hermes Agent ("Hermes Code") instal
 
 ## Known limitations
 
-1. **Published version is v2.1.4.** This repository publishes the v2.1.4 payload from
-   `opencode-termux.zip`, as instructed for this release. Refer to `CHANGELOG.md` for the version
-   actually installed on the maintainer's device.
-2. **aarch64 only.** The binary is an ARM64 glibc/Bun build. armv7/i686 Termux is not supported.
+1. **Version support.** v2.1.4 is the default and is kept working; v2.5.1 (and `latest`) are installed
+   from the official `sst/opencode` arm64 asset, so that path needs network access and tracks upstream.
+   The `musl` asset upstream publishes is **not** usable on Termux — it still needs
+   `/lib/ld-musl-aarch64.so.1` and `libstdc++.so.6`, which Termux does not provide (see
+   [`docs/VERSIONS.md`](docs/VERSIONS.md)).
+2. **aarch64 only.** All offered builds are ARM64. armv7/i686 Termux is not supported.
 3. **glibc builds are not Termux-tracked packages.** `$PREFIX/glibc` is a moving target maintained
-   by the Termux GLIBC project; a future glibc bump could require re-testing this payload.
-4. **One service port.** Versions of OpenCode share the default service port (43197). Do not run
-   both v2.1.4 and another major install's service at the same time.
-5. **Android may kill the background service** when Termux is swiped away or the device is under
+   by the Termux GLIBC project; a future glibc bump could require re-testing these builds.
+4. **Use this installer to upgrade, not `opencode upgrade`.** Upstream's self-updater writes its own
+   binary and knows nothing about this repository's launcher or the glibc loader, which can leave
+   `opencode` unrunnable. Re-run `install-opencode-termux.sh --version latest` instead.
+5. **One service per port.** Each version's launcher uses its own port (v2.1.4 → 43197,
+   v2.5.1 → 43198, unlisted versions → 43198). Don't run two services on the same port; `OPENCODE_PORT`
+   overrides at runtime.
+6. **Disk per version.** Each installed version keeps its own binary (~226 MB for v2.1.4, ~256 MB for
+   v2.5.1), and the v2.1.4 payload is ~236 MB compressed (~460 MB extracted). Older versions are kept
+   when you switch, so remove `$PREFIX/lib/opencode-*` directories you no longer want.
+7. **Android may kill the background service** when Termux is swiped away or the device is under
    memory pressure; re-run `opencode`, the launcher restarts it.
-6. **Large release asset.** The backup tarball is ~236 MB compressed (~460 MB extracted). Budget disk
-   space accordingly.
-7. Not tested on emulators, x86 translation layers, or non-Termux Android shells.
+8. Not tested on emulators, x86 translation layers, or non-Termux Android shells.
 
 ## Troubleshooting
 
@@ -288,9 +330,14 @@ OpenCode v2.1.4 runs correctly **alongside a Hermes Agent ("Hermes Code") instal
 | Installer exits non-zero: `GLIBC setup failed … --no-bundled-glibc` | a required dependency failed and the fallback was forbidden | fix the package problem, or drop `--no-bundled-glibc` |
 | Summary prints `GLIBC: bundled` | packages unavailable, so the payload's runtime was used | expected offline; later `pkg install glibc-repo glibc-runner` to move onto packages |
 | glibc detected but loader/`libc.so.6` missing (interrupted install) | previous install was interrupted | re-run the installer — it detects the broken state and repairs it via packages or the bundled runtime |
+| Wrong version printed | you installed a different version, or an older launcher is in place | `opencode --version`; `--list`, then re-run with the `--version` you want |
+| `--version X` rejected as "neither a known version nor a version number" | typo, or you want an unlisted version | use a `x.y.z` number, a version from `--list`, or `latest` |
+| `download failed for vX — does that release exist?` | wrong version, or upstream has no arm64 asset for it | check the release on `sst/opencode`; `--version latest` shows what exists |
+| `sha256 mismatch` | interrupted/corrupted download, or a manifest hash that is out of date | delete the cached file under `~/.cache/opencode-termux` and retry; update `versions.tsv` if upstream changed the asset |
+| v2.5.1 "cannot execute" or musl-looking errors | you pointed the installer at the `musl` asset | only `opencode-linux-arm64.tar.gz` is supported — see `docs/VERSIONS.md` |
+| `opencode` broke after `opencode upgrade` | upstream's self-updater replaced the Termux launcher | re-run `install-opencode-termux.sh --version latest` |
 | `opencode: command not found` | not installed / `$PREFIX/bin` not in `PATH` | re-run the installer; check `echo $PATH` |
-| Wrong version printed | an older/newer payload is installed elsewhere | `opencode --version`; re-install with `--force` |
-| Service unresponsive | stale service process | `opencode service stop` then re-run |
+| Service unresponsive | stale service process, or two versions sharing a port | `opencode service stop`, then re-run; keep the per-version ports |
 
 Not sure what state your GLIBC is in? Audit before changing anything:
 

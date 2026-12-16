@@ -1,26 +1,26 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# OpenCode v2.1.4 launcher for Termux.  Maintained by DOCXA.
+# OpenCode @@VERSION@@ launcher for Termux.  Rendered by install-opencode-termux.sh.
 #
-# The official build is a glibc/Bun executable; Termux's native libc is bionic,
-# so the kernel cannot honour its PT_INTERP (/lib/ld-linux-aarch64.so.1) and a
-# direct exec fails with "cannot execute: required file not found".  It is run
-# through the loader from Termux's own glibc package instead.
+# The upstream build is a glibc ELF; Termux's native libc is bionic, so the kernel
+# cannot honour its PT_INTERP (/lib/ld-linux-aarch64.so.1) and a direct exec fails
+# with "cannot execute: required file not found".  It is run through the loader
+# from Termux's own glibc package instead.
 #
 # Two Termux-specific details are handled here:
-#   1. LD_PRELOAD is unset.  Termux exports libtermux-exec-ld-preload.so, a
-#      bionic preload; injected into a glibc process it aborts with
+#   1. LD_PRELOAD is unset.  Termux exports libtermux-exec-ld-preload.so, a bionic
+#      preload; injected into a glibc process it aborts with
 #      ".../glibc/lib/libc.so: invalid ELF header".
-#   2. The background service is started here.  OpenCode v2 starts its service
-#      by re-executing process.execPath, which under a loader is ld.so itself,
-#      so a naive launch dies with "Server process exited with code 127".
+#   2. The background service is started here.  OpenCode v2 starts its service by
+#      re-executing process.execPath, which under a loader is ld.so itself, so a
+#      naive launch dies with "Server process exited with code 127".
 unset LD_PRELOAD
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 HOME="${HOME:-/data/data/com.termux/files/home}"
-BIN="$PREFIX/lib/opencode-214/opencode"
+BIN="$PREFIX/lib/@@BIN_SUBDIR@@/opencode"
 LD="$PREFIX/glibc/bin/ld.so"
 GL="$PREFIX/glibc/lib"
-PORT="${OPENCODE_PORT:-43197}"
+PORT="${OPENCODE_PORT:-@@PORT@@}"
 
 if [ ! -x "$LD" ]; then
     echo "opencode: glibc loader not found at $LD" >&2
@@ -48,7 +48,7 @@ case "$1 $2 " in
     "service stop "*|"service status "*|"service restart "*|"serve "*) run "$@" ;;
 esac
 
-if ! pgrep -f "opencode-214/opencode serve --service" >/dev/null 2>&1; then
+if ! pgrep -f "@@BIN_SUBDIR@@/opencode serve --service" >/dev/null 2>&1; then
     setsid "$LD" --library-path "$GL" "$BIN" serve --service --port "$PORT" \
         >/dev/null 2>&1 </dev/null &
     i=0

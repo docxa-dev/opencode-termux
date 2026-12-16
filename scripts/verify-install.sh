@@ -5,12 +5,19 @@
 set -uo pipefail
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-BIN_SUBDIR="opencode-214"
-EXPECT="2.1.4"
+LAUNCHER="$PREFIX/bin/opencode"
+MANIFEST="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/versions.tsv"
+
+# Which version is wired up? Read the binary directory out of the installed launcher,
+# then map it back to a version through versions.tsv (so any version works).
+BIN_SUBDIR="$(sed -n 's|^BIN="\$PREFIX/lib/\([^/]*\)/opencode"$|\1|p' "$LAUNCHER" 2>/dev/null | head -n1)"
+[ -n "$BIN_SUBDIR" ] || BIN_SUBDIR="opencode-214"
+EXPECT=""
+[ -f "$MANIFEST" ] && EXPECT="$(awk -F'\t' -v s="$BIN_SUBDIR" '!/^#/ && $4==s {print $1; exit}' "$MANIFEST")"
+[ -n "$EXPECT" ] || EXPECT="$(printf '%s' "${BIN_SUBDIR#opencode-}" | sed 's/^\(.\)\(.*\)$/\1.\2/')"
 LD="$PREFIX/glibc/bin/ld.so"
 LIB="$PREFIX/glibc/lib"
 BIN="$PREFIX/lib/$BIN_SUBDIR/opencode"
-LAUNCHER="$PREFIX/bin/opencode"
 FAIL=0
 
 check() { # check <label> <command...>

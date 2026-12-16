@@ -1,0 +1,22 @@
+# DOCXA OpenCode Termux — version manifest
+#
+# TSV (tab-separated). One row per installable version. Adding a row is all that
+# is required to offer a new version — the installer has no version-specific code.
+#
+# Columns:
+#   version      upstream version, no leading "v"            e.g. 2.5.1
+#   channel      short id shown in the menu                  e.g. stable-legacy | latest
+#   label        human description shown in the menu
+#   bin_subdir   directory under lib/ that holds the binary   e.g. opencode-251
+#   port         service port for this version's launcher     e.g. 43198
+#   kind         repo-release     = asset attached to THIS repo's GitHub release
+#                upstream-release = asset from the official sst/opencode release
+#   asset        asset file name to download
+#   sha256       expected SHA-256 of the downloaded asset ("" = verify against the
+#                release's own SHA256SUMS file)
+#   notes        short free-text note
+#
+# Columns are separated by a single TAB character. Lines starting with # are ignored.
+version	channel	label	bin_subdir	port	kind	asset	sha256	notes
+2.1.4	stable-legacy	Stable Legacy Build (v2.1.4)	opencode-214	43197	repo-release	opencode-termux-backup-20261102-152451.tar.gz	8ec520a4dd192591ec28a28c897c665b40c78b265b404099174294ab7f6818be	Original packaged build; payload includes a glibc snapshot so it also works offline
+2.5.1	latest	Latest upstream build (v2.5.1)	opencode-251	43198	upstream-release	opencode-linux-arm64.tar.gz	6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372	Official aarch64 glibc build, run through Termux's own glibc loader
