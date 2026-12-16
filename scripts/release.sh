@@ -55,13 +55,13 @@ cd "$REPO_DIR"
 
 if [ "$BUMP" = true ]; then
     printf '%s\n' "$VER" >VERSION
-    sed -i "s/^PKG_VERSION=\".*\"/PKG_VERSION=\"$VER\"/" docxa-opencode
+    sed -i 's/^PKG_VERSION="[^"]*"/PKG_VERSION="'"$VER"'"/' docxa-opencode
     ok "bumped VERSION and docxa-opencode PKG_VERSION to $VER"
 fi
 
 # ---- consistency checks
 FILE_VER="$(head -n1 VERSION | tr -d '[:space:]')"
-CLI_VER="$(sed -n 's/^PKG_VERSION="\(.*\)"/\1/p' docxa-opencode | head -n1)"
+CLI_VER="$(sed -n 's/^PKG_VERSION="\([^"]*\)".*/\1/p' docxa-opencode | head -n1)"
 [ "$FILE_VER" = "$VER" ] || die "VERSION says '$FILE_VER' but you asked for '$VER' (use --bump to update it)"
 [ "$CLI_VER" = "$VER" ]  || die "docxa-opencode PKG_VERSION says '$CLI_VER' but you asked for '$VER' (use --bump)"
 ok "version metadata agrees: $VER"
@@ -112,7 +112,7 @@ if [ -n "$NOTES_FILE" ]; then
 else
     {
         printf '# DOCXA OpenCode Termux — package v%s\n\n' "$VER"
-        printf '| | |\n|---|---|\n'
+        printf '| Field | Value |\n|---|---|\n'
         printf '| DOCXA package version | **%s** |\n' "$VER"
         printf '| Compatible OpenCode versions | %s |\n' "$OPCODES"
         printf '| Release date | %s |\n' "$(date -u +%Y-%m-%d)"
