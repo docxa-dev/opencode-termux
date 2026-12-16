@@ -131,6 +131,17 @@ Presentation fixes for adopted installations.
   `PORT="${OPENCODE_PORT:-43198}"` and the hand-written `PORT=43197` — so an adopted installation
   records its real port.
 
+## [1.0.5] — 2026-12-16 — DOCXA package
+
+Release-tooling consistency fix. No runtime behaviour changed from 1.0.4.
+
+### Fixed
+
+- `scripts/release.sh --bump` now updates the version in the README's summary table as well, and
+  fails if it cannot. 1.0.4's packaged README still claimed 1.0.3 because only `VERSION` and
+  `PKG_VERSION` were bumped; a published package can no longer ship a README that disagrees with
+  its own version.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

@@ -56,7 +56,11 @@ cd "$REPO_DIR"
 if [ "$BUMP" = true ]; then
     printf '%s\n' "$VER" >VERSION
     sed -i 's/^PKG_VERSION="[^"]*"/PKG_VERSION="'"$VER"'"/' docxa-opencode
-    ok "bumped VERSION and docxa-opencode PKG_VERSION to $VER"
+    # keep the README's summary table in step, so a published package never ships
+    # a README claiming the previous version
+    sed -i 's/| \*\*DOCXA package version\*\* | `[^`]*`/| **DOCXA package version** | `'"$VER"'`/' README.md
+    grep -q "DOCXA package version\*\* | \`$VER\`" README.md || die "could not update the README version table"
+    ok "bumped VERSION, docxa-opencode PKG_VERSION and README to $VER"
 fi
 
 # ---- consistency checks
