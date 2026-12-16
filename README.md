@@ -89,6 +89,13 @@ installing anything. You do not need to run `pkg update`, `pkg install glibc-rep
 clean Termux, because that package is not in `termux-main` (details in
 [Android Bionic and GLIBC](#android-bionic-and-glibc)).
 
+If you install into a **custom prefix** (`--prefix DIR`) that has no GLIBC runtime, package installs
+cannot help — they always target `$PREFIX`. For those, the installer fetches the v2.1.4 payload
+first and installs the glibc snapshot it carries into `<DIR>/glibc`, then installs OpenCode against
+it. Only that directory is written; Android's bionic libc is never modified, and nothing runs as
+root. The payload download is verified (gzip integrity + SHA-256), and an interrupted download is
+reported with the exact command to fix it rather than a bare failure.
+
 ### What the installer does, in order
 
 The installer first makes sure it has the complete repository (fetching it when it was downloaded on

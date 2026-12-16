@@ -28,6 +28,9 @@ hdr()   { printf '\n=== %s ===\n' "$*"; }
 chk_has() {  # chk_has <label> <text-that-must-appear> <haystack>
     if printf '%s' "$3" | grep -qi -- "$2"; then printf '  PASS  %s\n' "$1"; PASS=$((PASS+1));
     else printf '  FAIL  %s\n        wanted /%s/ in:\n%s\n' "$1" "$2" "$3"; FAIL=$((FAIL+1)); fi; }
+chk_not_has() {  # chk_not_has <label> <text-that-must-NOT-appear> <haystack>
+    if printf '%s' "$3" | grep -qi -- "$2"; then printf '  FAIL  %s\n        /%s/ should not appear in:\n%s\n' "$1" "$2" "$3"; FAIL=$((FAIL+1));
+    else printf '  PASS  %s\n' "$1"; PASS=$((PASS+1)); fi; }
 h()     { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 field() { sed -n "s/.*\"$2\": \"\{0,1\}\([^\",]*\)\"\{0,1\}.*/\1/p" "$1" | head -n1; }
 
@@ -290,6 +293,43 @@ chk "repository cached for next time" yes \
 out="$(cd "$LONE/home" && HOME="$LONE/home" bash ./install-opencode-termux.sh \
         --prefix "$LONE/sbx" --cli-only </dev/null 2>&1)"
 chk_has "second run reuses the cache (no second download)" "no download needed" "$out"
+
+# ============== 15. custom prefix with no GLIBC runtime (bundled payload snapshot)
+# The full case downloads the v2.1.4 payload (~236 MB, cached afterwards), so it is
+# opt-in; 15b covers the same fallback's diagnostics without any download.
+hdr "15. a custom prefix with no GLIBC runtime gets the payload's bundled snapshot"
+G="$S/bundled"; rm -rf "$G"; mkdir -p "$G/bin" "$G/home"
+chk "sandbox really has no glibc runtime" "" "$(ls -A "$G" | grep -x glibc || true)"
+out="$(HOME="$G/home" bash "$REPO/install-opencode-termux.sh" --prefix "$G" --version 2.1.4 \
+        </dev/null 2>&1)"; rc=$?
+if [ "${DOCXA_TEST_BUNDLED:-0}" = "1" ]; then
+    chk "bundled install exit" 0 "$rc"
+    chk_has "it explained why it fell back"      "no usable GLIBC runtime here"        "$out"
+    chk_has "it said it fetches the payload"     "fetching the v2.1.4 payload first"   "$out"
+    chk_not_has "the old dead end is gone"       "bundled runtime requested but no repo-release payload" "$out"
+    chk "loader came from the payload" yes "$([ -x "$G/glibc/bin/ld.so" ] && echo yes || echo no)"
+    chk "libc came from the payload"   yes "$([ -f "$G/glibc/lib/libc.so.6" ] && echo yes || echo no)"
+    chk "OpenCode version recorded"  "2.1.4" "$(field "$G/etc/docxa-opencode/state.json" opencode_version)"
+    chk "launcher installed"         yes "$([ -x "$G/bin/opencode" ] && echo yes || echo no)"
+    chk "the installed build runs" "opencode v2.1.4" \
+        "$(PREFIX="$G" OPENCODE_PORT=43391 timeout 120 "$G/bin/opencode" --version 2>&1 | head -1)"
+    BPID="$(ps -eo pid,args 2>/dev/null | awk '/opencode-214\/opencode serve --service/ && !/awk/ {print $1; exit}')"
+    [ -n "$BPID" ] && kill "$BPID" 2>/dev/null
+    sleep 1
+else
+    chk "skipped (set DOCXA_TEST_BUNDLED=1 to run the real 236 MB payload case)" 0 0
+fi
+
+hdr "15b. the bundled fallback explains an unusable payload"
+G2="$S/bundled-bad"; rm -rf "$G2"; mkdir -p "$G2/bin" "$G2/home/.cache/opencode-termux"
+head -c 4096 /dev/urandom >"$G2/home/.cache/opencode-termux/opencode-termux-backup-20261102-152451.tar.gz"
+out="$(HOME="$G2/home" bash "$REPO/install-opencode-termux.sh" --prefix "$G2" --version 2.1.4 \
+        </dev/null 2>&1)"; rc=$?
+chk "refuses to install" 1 "$rc"
+chk_has "names the unusable payload"   "not a complete gzip archive" "$out"
+chk_has "says how to recover"          "Delete it and re-run"        "$out"
+chk_not_has "no mystery message"       "bundled runtime requested but no repo-release payload" "$out"
+chk "nothing was installed" "" "$(find "$G2" -mindepth 1 ! -name bin ! -name home)"
 
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"

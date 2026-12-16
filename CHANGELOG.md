@@ -219,6 +219,34 @@ Input validation and error messages for explicit versions.
   only stopped at `## [`, so every release published since 2.5.1 carried the whole rest of the
   changelog — including sections for older versions — in its notes.
 
+## [1.1.2] — 2026-12-16 — DOCXA package
+
+Custom prefixes without a GLIBC runtime now install instead of stopping.
+
+### Fixed
+
+- **A custom prefix with no GLIBC runtime could not install v2.1.4 at all.** Step `[3/6]` selected
+  the bundled-runtime fallback but only looked for a payload already on disk, so a fresh prefix died
+  with `Error: bundled runtime requested but no repo-release payload is available` — before step
+  `[4/6]` ever had a chance to download it. The fallback now resolves the payload first through a
+  shared `payload_repo()` (local `--tarball` → repo copy → backup tarball → cache → download) and then
+  extracts `usr/glibc` from it. Step `[4/6]` reuses the same resolver, so a payload fetched during
+  the GLIBC step is not downloaded twice.
+
+### Changed
+
+- The fallback explains itself: why the packages are unavailable, that the payload carries a complete
+  glibc snapshot, which directory is written, and — on a real Termux prefix — the three commands that
+  would use the packages instead.
+- Payload problems now name the file and the fix: an interrupted download reports
+  `not a complete gzip archive … rm -f <file>`, and a hash mismatch prints expected vs. actual plus
+  the same recovery. A failed download prints the exact `curl` command and the `--tarball` fallback.
+- The bundled snapshot is also checked for `libc.so.6`, not just the loader.
+- `scripts/test-update-system.sh`: case 15 (opt-in, `DOCXA_TEST_BUNDLED=1`) installs into a custom
+  prefix with **no** glibc runtime and asserts the payload is fetched, the snapshot lands in
+  `<prefix>/glibc`, the build runs and the old dead-end message is gone; case 15b (default) asserts an
+  unusable payload is reported clearly and installs nothing.
+
 ## [1.1.1] — 2026-12-16 — DOCXA package
 
 Test-script setup fix. No runtime change from 1.1.0.

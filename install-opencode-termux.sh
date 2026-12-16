@@ -631,6 +631,50 @@ glibc_state() {
     printf '%s' "$s"
 }
 
+PAYLOAD_FILE=""
+payload_repo() {  # resolve/download the repo-release payload; sets PAYLOAD_FILE
+    [ -n "$PAYLOAD_FILE" ] && [ -f "$PAYLOAD_FILE" ] && return 0
+    local tb=""
+    if [ -n "$TARBALL" ] && [ -f "$TARBALL" ]; then
+        tb="$TARBALL"
+        step "using the payload given with --tarball: $tb"
+    elif [ -f "$SCRIPT_DIR/$V_ASSET" ]; then
+        tb="$SCRIPT_DIR/$V_ASSET"
+    else
+        tb="$(ls -t "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
+    fi
+    if [ -z "$tb" ]; then
+        mkdir -p "$CACHE"
+        if [ -f "$CACHE/$V_ASSET" ]; then
+            tb="$CACHE/$V_ASSET"
+            step "using the payload already downloaded: $tb"
+        else
+            step "downloading $V_ASSET for v$V_VER (~236 MB, once — cached in $CACHE)"
+            if ! download "https://github.com/$REPO_SLUG/releases/download/v$V_VER/$V_ASSET" "$CACHE/$V_ASSET"; then
+                die "could not download the v$V_VER payload ($V_ASSET)
+  Nothing was installed. Check your connection and re-run, or fetch it yourself:
+      curl -fL -o \"$V_ASSET\" https://github.com/$REPO_SLUG/releases/download/v$V_VER/$V_ASSET
+      bash install-opencode-termux.sh --tarball \"$V_ASSET\""
+            fi
+            tb="$CACHE/$V_ASSET"
+        fi
+    fi
+    gzip -t "$tb" 2>/dev/null || die "the payload at $tb is not a complete gzip archive
+  That is what an interrupted download looks like. Delete it and re-run:
+      rm -f \"$tb\""
+    if [ -n "$V_SHA" ]; then
+        local got; got="$(sha256_of "$tb")"
+        [ "$got" = "$V_SHA" ] || die "the payload's sha256 does not match versions.tsv
+  file      $tb
+  expected  $V_SHA
+  got       $got
+  Delete the file and re-run to download it again:  rm -f \"$tb\""
+        ok "sha256 verified against versions.tsv: $got"
+    fi
+    ok "payload: $(basename "$tb") ($(du -h "$tb" | cut -f1))"
+    PAYLOAD_FILE="$tb"
+}
+
 use_bundled() {
     local why="$1"
     if [ "$V_KIND" != "repo-release" ]; then
@@ -650,20 +694,30 @@ use_bundled() {
         GLIBC_MODE="bundled (dry-run)"
         return 0
     fi
-    warn "falling back to the bundled glibc runtime ($why)"
-    local tb="$TARBALL"
-    [ -n "$tb" ] || tb="$SCRIPT_DIR/$V_ASSET"
-    if [ -z "$tb" ] || [ ! -f "$tb" ]; then
-        tb="$(ls -t "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
+    warn "no usable GLIBC runtime here: $why"
+    msg "  v$V_VER ships a complete glibc snapshot inside its payload, so the installer fetches"
+    msg "  that payload first and installs the runtime from it. Only $GLIBC_DIR is written;"
+    msg "  Android's bionic libc is not modified and nothing is installed as root."
+    if [ "$IS_REAL_PREFIX" = "true" ]; then
+        msg "  To use the packages instead:  pkg update && pkg install glibc-repo && pkg install glibc-runner"
+    else
+        msg "  (Custom prefix: package installs always target \$PREFIX, so they would not help here.)"
     fi
-    [ -n "$tb" ] && [ -f "$tb" ] || die "bundled runtime requested but no repo-release payload is available"
-    step "extracting usr/glibc from the payload (~459 MB, original backup behaviour)"
-    tar -xzf "$tb" -C "$STAGE" "usr/glibc" || die "payload has no usr/glibc tree"
+    step "fetching the v$V_VER payload first — it contains usr/glibc"
+    payload_repo
+    local tb="$PAYLOAD_FILE"
+    step "extracting usr/glibc from the payload"
+    tar -xzf "$tb" -C "$STAGE" "usr/glibc" \
+        || die "the v$V_VER payload at $tb has no usr/glibc tree, so it cannot supply a bundled runtime
+  Install into the Termux prefix, or set up glibc there:  pkg install glibc-repo && pkg install glibc-runner"
     mkdir -p "$GLIBC_DIR"
     cp -a "$STAGE/usr/glibc/." "$GLIBC_DIR/"
-    [ -x "$GLIBC_LD" ] || die "bundled glibc did not provide $GLIBC_LD"
+    [ -x "$GLIBC_LD" ] || die "the bundled glibc snapshot did not provide $GLIBC_LD
+  The payload at $tb looks incomplete. Delete it and re-run to download it again."
+    [ -f "$GLIBC_LIB/libc.so.6" ] || die "the bundled glibc snapshot did not provide $GLIBC_LIB/libc.so.6
+  The payload at $tb looks incomplete. Delete it and re-run to download it again."
     GLIBC_MODE="bundled"
-    ok "bundled glibc runtime installed: $GLIBC_DIR"
+    ok "bundled glibc runtime installed from the payload: $GLIBC_DIR"
     warn "bundled copy shadows package-owned files; prefer glibc-repo + glibc-runner where possible"
 }
 
@@ -796,26 +850,8 @@ fi
 msg "[4/6] Payload v$V_VER"
 BINSTAGE=""
 if [ "$V_KIND" = "repo-release" ]; then
-    if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
-        TARBALL="$SCRIPT_DIR/$V_ASSET"
-        [ -f "$TARBALL" ] || TARBALL="$(ls -t "$SCRIPT_DIR"/opencode-termux-backup-*.tar.gz 2>/dev/null | head -n1 || true)"
-    fi
-    if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
-        step "payload not found locally — downloading from the $REPO_SLUG release v$V_VER"
-        download "https://github.com/$REPO_SLUG/releases/download/v$V_VER/$V_ASSET" "$SCRIPT_DIR/$V_ASSET" \
-            || die "payload download failed — fetch $V_ASSET manually and pass --tarball"
-        TARBALL="$SCRIPT_DIR/$V_ASSET"
-    fi
-    gzip -t "$TARBALL" || die "payload is not a valid gzip archive"
-    if [ -n "$V_SHA" ]; then
-        got="$(sha256_of "$TARBALL")"
-        [ "$got" = "$V_SHA" ] \
-            && ok "sha256 verified: $got" \
-            || die "sha256 mismatch for $(basename "$TARBALL")
-  expected $V_SHA
-  got      $got"
-    fi
-    ok "payload: $(basename "$TARBALL") ($(du -h "$TARBALL" | cut -f1))"
+    payload_repo
+    TARBALL="$PAYLOAD_FILE"
     tar -xzf "$TARBALL" -C "$STAGE" "usr/lib/$V_SUBDIR/opencode" || die "payload extraction failed"
     BINSTAGE="$STAGE/usr/lib/$V_SUBDIR/opencode"
     [ -f "$BINSTAGE" ] || die "payload lacks usr/lib/$V_SUBDIR/opencode"
