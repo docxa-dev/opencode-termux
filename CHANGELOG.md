@@ -36,9 +36,19 @@ installation from `opencode-termux.zip`, with the GLIBC installation procedure c
 - `launcher/opencode` — the launcher as a versioned repo file (previously only inside the tarball).
   Adds explicit errors when the glibc loader or binary is missing.
 - `scripts/verify-install.sh` — read-only health check.
-- `install-opencode-termux.sh` — rewritten with `--prefix`, `--tarball`, `--skip-glibc`, `--force`,
-  `--no-verify`, `--help`; downloads the payload from the GitHub release when it is not present
-  locally.
+- `install-opencode-termux.sh` — extended with `--prefix`, `--tarball`, `--bundled-glibc`,
+  `--skip-glibc`, `--force`, `--no-verify`, `--help`; downloads the payload from the GitHub release
+  when it is not present locally.
+
+### Preserved
+
+- The original installer's **bundled-glibc** behaviour (installing the payload's own `usr/glibc` tree)
+  is retained, not removed: it is now the automatic fallback when the packages cannot be installed
+  (offline device or custom `--prefix`), and is available explicitly as `--bundled-glibc`.
+- The OpenCode v2.1.4 payload itself is untouched — same binary, same version, same features.
+- No new runtime is introduced: no proot, no second Linux distribution, and Android's bionic libc is
+  neither replaced nor modified. The glibc runtime stays isolated under `$PREFIX/glibc` and is
+  reachable only through its own loader.
 
 ### Notes
 

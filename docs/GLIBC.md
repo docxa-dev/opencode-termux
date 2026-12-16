@@ -97,6 +97,11 @@ the evidence shows: the correct sequence is `glibc-repo` **first** (it is the bo
 
 ## 4. How OpenCode uses the GLIBC stack
 
+The glibc runtime is **isolated**: everything lives under `$PREFIX/glibc`, and nothing on the host is
+replaced. Android's bionic libc (`/system/lib64/libc.so`) and the glibc libc
+(`$PREFIX/glibc/lib/libc.so.6`) coexist; a process only sees glibc if it was started through the glibc
+loader. No proot and no second Linux distribution are involved.
+
 ```
 $PREFIX/glibc/bin/ld.so                 glibc dynamic loader
 $PREFIX/glibc/lib/                      glibc libraries

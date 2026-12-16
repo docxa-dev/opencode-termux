@@ -1,3 +1,14 @@
+> **DOCXA note — do not follow the GLIBC instruction in this file.**
+>
+> This is the original `opencode-termux.zip` README, preserved **verbatim** below for audit, so the
+> defect this release fixes stays on the record. Its requirement line `pkg install glibc` is
+> **wrong**: that package is not in `termux-main` and the command fails on a clean Termux. The
+> corrected procedure is in [`../README.md`](../README.md) and [`GLIBC.md`](GLIBC.md).
+>
+> Everything below this banner is unmodified original text — including the incorrect command.
+
+---
+
 # OpenCode Termux Backup
 
 This folder contains a complete backup of OpenCode v2.1.4 installed on Termux (Android).

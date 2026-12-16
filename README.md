@@ -53,6 +53,29 @@ A bionic binary will not run under the glibc loader, and a glibc binary will not
 That is the whole reason a loader is needed here — **not** a missing package, and **not** a reason to
 use proot.
 
+### How to tell the two apart (measured on the maintainer's device)
+
+The ELF interpreter line is the definitive test:
+
+```bash
+readelf -l <file> | grep -i 'Requesting program interpreter'
+```
+
+| Binary | Interpreter | Kind |
+|---|---|---|
+| `$PREFIX/bin/bash` | `/system/bin/linker64` | **bionic** — native Termux/Android |
+| `$PREFIX/lib/opencode-214/opencode` (this repo) | `/lib/ld-linux-aarch64.so.1` | **glibc** — needs the loader |
+| `$PREFIX/lib/hermes-agent/bin/hermes` | *(shell script)* | bionic/Termux-native ecosystem |
+
+And the two C libraries coexist on disk without either being replaced:
+
+```
+/system/lib64/libc.so                      46 B   Android bionic libc (untouched)
+$PREFIX/glibc/lib/libc.so.6          2,368,240 B   glibc, inside its own isolated tree
+```
+
+Nothing in this repository replaces, patches or shadows Android's bionic libc.
+
 ## When GLIBC is required — and when it is not
 
 **GLIBC is required** when you run:
@@ -126,7 +149,7 @@ The installer:
 5. runs `opencode --version` and checks it reports **v2.1.4**.
 
 Useful flags: `--prefix DIR` (install elsewhere — handy for testing), `--force`,
-`--skip-glibc`, `--tarball PATH`, `--no-verify`.
+`--skip-glibc`, `--bundled-glibc`, `--tarball PATH`, `--no-verify`.
 
 ### Manual install
 
@@ -149,7 +172,23 @@ $PREFIX/lib/opencode-214/opencode    OpenCode v2.1.4 binary (glibc/Bun)
 ```
 
 The GLIBC runtime is **not** copied over your system's when the repo packages are installed —
-`glibc-runner` owns `$PREFIX/glibc`. The tarball's copy is a fallback for offline use only.
+`glibc-runner` owns `$PREFIX/glibc`. If the loader is missing and the packages cannot be installed
+(offline device, or a custom `--prefix`), the installer falls back to the **glibc runtime bundled in
+the payload** — the original backup's behaviour — preserving it as `--bundled-glibc`. The payload's
+copy is never written over a package-managed `$PREFIX/glibc` unless you ask for it.
+
+## Dependencies
+
+| Dependency | Needed for | Provided by |
+|---|---|---|
+| Termux on Android, **aarch64**, native (no proot) | the whole package | you |
+| `bash` | launcher + installer | Termux (bionic) |
+| `tar`, `gzip` | payload extraction | Termux (bionic) |
+| `curl` **or** `wget` | downloading the release asset (skipped when the tarball is local) | Termux (bionic) |
+| `glibc` runtime (`$PREFIX/glibc/bin/ld.so`) | running the OpenCode binary | `pkg install glibc-repo && pkg install glibc-runner`, or the bundled copy in the payload |
+| Android Bionic libc | *not* a dependency — it is the host libc and is left untouched | Android |
+
+Nothing here requires proot, a second Linux distribution, or a replacement of Android's libc.
 
 ## How to launch OpenCode
 
