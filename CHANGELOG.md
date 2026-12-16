@@ -154,6 +154,18 @@ One fix, found by the new `--with-opencode` test case.
   installed by then, so the command exited 3 and the state was left without the OpenCode version.
   The copy is now skipped when source and destination are the same file.
 
+## [1.0.7] — 2026-12-16 — DOCXA package
+
+The real fix for running the installer from the installed package directory.
+
+### Fixed
+
+- **`install_package` copied every package file onto itself** when the installer ran from
+  `$PREFIX/etc/docxa-opencode` — which is exactly what `docxa-opencode update --with-opencode`
+  does. `install` refuses that ("are the same file"), so the OpenCode step failed after OpenCode
+  had already been installed. Source and destination are now compared and skipped when identical.
+  1.0.6 fixed only the CLI, which was not the whole story.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

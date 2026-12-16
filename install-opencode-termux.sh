@@ -189,17 +189,24 @@ install_package() {
     [ -n "$cli_src" ] || die "docxa-opencode CLI missing (looked next to the installer, in $DOCXA_HOME_DIR and in $TARGET_PREFIX/bin)"
 
     mkdir -p "$DOCXA_HOME_DIR/launcher" "$DOCXA_HOME_DIR/scripts" "$DOCXA_HOME_DIR/docs" "$TARGET_PREFIX/bin"
+    # When this runs from the installed package directory ($PREFIX/etc/docxa-opencode),
+    # source and destination are the same files — copying them onto themselves fails.
+    local dst
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        src="$SCRIPT_DIR/$f"
+        src="$SCRIPT_DIR/$f"; dst="$DOCXA_HOME_DIR/$f"
+        if [ -f "$src" ] && [ -f "$dst" ] \
+           && [ "$(readlink -f "$src" 2>/dev/null)" = "$(readlink -f "$dst" 2>/dev/null)" ]; then
+            continue
+        fi
         if [ -f "$src" ]; then
             mkdir -p "$DOCXA_HOME_DIR/$(dirname "$f")"
             case "$f" in
-                *.sh) install -m 0755 "$src" "$DOCXA_HOME_DIR/$f" ;;
-                *)    install -m 0644 "$src" "$DOCXA_HOME_DIR/$f" ;;
+                *.sh) install -m 0755 "$src" "$dst" ;;
+                *)    install -m 0644 "$src" "$dst" ;;
             esac
         else
-            warn "package file not in the repository, skipped: $f"
+            warn "package file not available next to the installer, skipped: $f"
         fi
     done < <(package_files_list)
     local cli_dst="$TARGET_PREFIX/bin/docxa-opencode"
