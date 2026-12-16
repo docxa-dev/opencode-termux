@@ -38,7 +38,19 @@
 #   --no-verify         skip the post-install version check
 #   --cli-only          install only the DOCXA package files (updater CLI, version
 #                       manifest, docs) and touch neither the launcher nor OpenCode
+#   --update            existing install: check GitHub and apply a DOCXA package
+#                       update, then exit (does not touch OpenCode)
+#   --reinstall         existing install: deliberately reinstall/repair instead of
+#                       offering an update (combine with --version to change build)
+#   --no-update-check   existing install: do not contact GitHub at all
+#   --yes               answer yes to prompts (for non-interactive runs)
 #   -h, --help          this text
+#
+# The script is self-sufficient: when it is downloaded on its own (curl, no clone),
+# it fetches the rest of the repository into $PREFIX/var/lib/docxa-opencode/src,
+# caches it there and re-executes from there. Run it again later and it detects the
+# existing installation, compares the installed DOCXA package version with the
+# newest published pkg-v* release and offers the update.
 
 set -euo pipefail
 
@@ -60,6 +72,10 @@ FORCE="false"
 VERIFY="true"
 DRY_RUN="false"
 CLI_ONLY="false"
+UPDATE_ONLY="false"
+REINSTALL="false"
+UPDATE_CHECK="true"
+ASSUME_YES="false"
 GLIBC_MODE="unknown"
 LIST_ONLY="false"
 V_VER="" V_CHANNEL="" V_LABEL="" V_SUBDIR="" V_PORT="" V_KIND="" V_ASSET="" V_SHA="" V_NOTES=""
@@ -70,6 +86,7 @@ warn() { printf '  ! %s\n' "$*"; }
 step() { printf '  · %s\n' "$*"; }
 die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
+ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
         --version)          V_SPEC="${2:?--version needs a value}"; shift 2 ;;
@@ -83,11 +100,101 @@ while [ $# -gt 0 ]; do
         --force)            FORCE="true"; shift ;;
         --no-verify)        VERIFY="false"; shift ;;
         --cli-only)         CLI_ONLY="true"; shift ;;
+        --update)           UPDATE_ONLY="true"; shift ;;
+        --reinstall)        REINSTALL="true"; shift ;;
+        --no-update-check)  UPDATE_CHECK="false"; shift ;;
+        --yes|-y)           ASSUME_YES="true"; shift ;;
         -h|--help)          sed -n '/^# Usage:/,/^#   -h/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)                  die "unknown option: $1 (try --help)" ;;
     esac
 done
 
+# ------------------------------------------------- standalone bootstrap
+# This script has to work when it is the ONLY file a user downloaded, so before
+# anything else decide whether the rest of the repository is next to it. If it is
+# not, fetch the repository (git when available, tarball otherwise) into an
+# application-managed directory, cache it there and re-execute from there.
+# The re-exec is guarded: a manifest that is still incomplete after bootstrapping
+# stops with an explanation instead of looping.
+SCRIPT_REQUIRED="versions.tsv VERSION docxa-opencode launcher/opencode.template install-opencode-termux.sh scripts/verify-install.sh"
+BOOTSTRAP_SRC="$TARGET_PREFIX/var/lib/docxa-opencode/src"
+
+repo_missing_in() {  # repo_missing_in <dir> -> the required files absent from <dir>
+    local d="$1" f out=""
+    for f in $SCRIPT_REQUIRED; do
+        [ -e "$d/$f" ] || out="$out $f"
+    done
+    printf '%s' "$out"
+}
+
+bootstrap_repository() {
+    local missing; missing="$(repo_missing_in "$SCRIPT_DIR")"
+    if [ -n "${DOCXA_BOOTSTRAPPED:-}" ]; then
+        die "the standalone bootstrap already ran once, but the repository is still incomplete (missing:$missing)
+  Download a complete copy instead:  git clone https://github.com/$REPO_SLUG.git && cd opencode-termux && bash install-opencode-termux.sh"
+    fi
+    msg "This script was downloaded on its own, so the rest of the repository is not here."
+    msg "Missing:$missing"
+    msg ""
+    local src="" use_cache="false"
+    if [ -d "$BOOTSTRAP_SRC" ] && [ -z "$(repo_missing_in "$BOOTSTRAP_SRC")" ]; then
+        # Reuse the cached copy only when it cannot be older than the script the
+        # user just ran — otherwise a stale checkout would run old logic and an
+        # old versions.tsv.
+        if [ "$(cd "$SCRIPT_DIR" && pwd)" = "$(cd "$BOOTSTRAP_SRC" && pwd)" ]; then
+            use_cache="true"
+        elif [ "$BOOTSTRAP_SRC/install-opencode-termux.sh" -nt "$SCRIPT_DIR/install-opencode-termux.sh" ]; then
+            use_cache="true"
+        fi
+    fi
+    if [ "$use_cache" = "true" ]; then
+        src="$BOOTSTRAP_SRC"
+        ok "using the repository cached at $BOOTSTRAP_SRC (no download needed)"
+    else
+        command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
+            || die "need curl or wget to fetch the repository (pkg install curl)"
+        local tmp; tmp="$(mktemp -d)"
+        if command -v git >/dev/null 2>&1; then
+            step "git clone --depth 1 https://github.com/$REPO_SLUG.git"
+            if ! git clone --quiet --depth 1 "https://github.com/$REPO_SLUG.git" "$tmp/repo" 2>"$tmp/err"; then
+                warn "$(head -n 2 "$tmp/err" 2>/dev/null | tr '\n' ' ')"
+                rm -rf "$tmp"
+                die 2 "could not clone $REPO_SLUG — check your connection and retry,
+  or fetch it yourself:  git clone https://github.com/$REPO_SLUG.git"
+            fi
+        else
+            local url="https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/main"
+            step "downloading $REPO_SLUG@main"
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --retry 3 -o "$tmp/repo.tar.gz" "$url" 2>"$tmp/err" \
+                    || { warn "$(head -n 2 "$tmp/err" 2>/dev/null | tr '\n' ' ')"; rm -rf "$tmp"; \
+                         die 2 "could not download the repository — check your connection and retry"; }
+            else
+                wget -q -O "$tmp/repo.tar.gz" "$url" 2>"$tmp/err" \
+                    || { rm -rf "$tmp"; die 2 "could not download the repository — check your connection and retry"; }
+            fi
+            mkdir -p "$tmp/x"
+            tar -xzf "$tmp/repo.tar.gz" -C "$tmp/x" || { rm -rf "$tmp"; die 1 "the downloaded archive is not readable"; }
+            mv "$tmp/x"/* "$tmp/repo" || { rm -rf "$tmp"; die 1 "the downloaded archive is not what was expected"; }
+        fi
+        local still; still="$(repo_missing_in "$tmp/repo")"
+        [ -z "$still" ] || { rm -rf "$tmp"; die 1 "the downloaded repository is incomplete (missing:$still) — please report this"; }
+        mkdir -p "$(dirname "$BOOTSTRAP_SRC")"
+        rm -rf "$BOOTSTRAP_SRC"
+        mv "$tmp/repo" "$BOOTSTRAP_SRC" || { rm -rf "$tmp"; die 1 "could not cache the repository at $BOOTSTRAP_SRC"; }
+        rm -rf "$tmp"
+        src="$BOOTSTRAP_SRC"
+        ok "repository ready: $BOOTSTRAP_SRC"
+    fi
+    msg ""
+    msg "Continuing with the complete repository."
+    DOCXA_BOOTSTRAPPED=1 exec bash "$src/install-opencode-termux.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+}
+
+_missing_repo="$(repo_missing_in "$SCRIPT_DIR")"
+if [ -n "$_missing_repo" ]; then
+    bootstrap_repository
+fi
 [ -f "$MANIFEST" ] || die "version manifest not found: $MANIFEST (is the repository complete?)"
 IS_REAL_PREFIX="false"
 [ "$TARGET_PREFIX" = "${PREFIX:-/data/data/com.termux/files/usr}" ] && IS_REAL_PREFIX="true"
@@ -261,6 +368,143 @@ if [ "$LIST_ONLY" = "true" ]; then
     done
     printf '\n  --version latest   ask GitHub for the newest official release at install time\n'
     exit 0
+fi
+
+# ======================================= is DOCXA already installed here?
+# Identify our own installation from the metadata we write, never from "does the
+# opencode command exist" — that could belong to another installation entirely.
+installed_package_version() {
+    local st="$TARGET_PREFIX/etc/docxa-opencode/state.json" v
+    if [ -f "$st" ]; then
+        v="$(sed -n 's/.*"docxa_package_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$st" | head -n1)"
+        [ -n "$v" ] && { printf '%s' "$v"; return; }
+    fi
+    if [ -f "$TARGET_PREFIX/etc/docxa-opencode/VERSION" ]; then
+        head -n1 "$TARGET_PREFIX/etc/docxa-opencode/VERSION" | tr -d '[:space:]'
+    fi
+}
+
+installed_opencode_version() {
+    local st="$TARGET_PREFIX/etc/docxa-opencode/state.json" v
+    if [ -f "$st" ]; then
+        v="$(sed -n 's/.*"opencode_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$st" | head -n1)"
+        [ -n "$v" ] && { printf '%s' "$v"; return; }
+    fi
+    detect_launcher_version
+}
+
+docxa_cli_path() {
+    if [ -x "$TARGET_PREFIX/bin/docxa-opencode" ]; then
+        printf '%s' "$TARGET_PREFIX/bin/docxa-opencode"
+    elif [ -x "$SCRIPT_DIR/docxa-opencode" ]; then
+        printf '%s' "$SCRIPT_DIR/docxa-opencode"
+    fi
+}
+
+update_offer() {   # shared by the installer and --update
+    local cli="$1" out rc latest
+    step "asking GitHub for the newest published DOCXA package release"
+    out="$(env -u LD_PRELOAD "$cli" check 2>&1)"; rc=$?
+    latest="$(printf '%s' "$out" | sed -n 's/.*latest published: \([0-9][0-9.]*\).*/\1/p' | head -n1)"
+    [ -n "$latest" ] || latest="$(printf '%s' "$out" | sed -n 's/.*→ \([0-9][0-9.]*\).*/\1/p' | head -n1)"
+    case "$rc" in
+        0)
+            msg ""
+            msg "DOCXA OpenCode Termux is already up to date."
+            msg ""
+            msg "  installed package version:        $PKG_NOW"
+            msg "  latest available package version: ${latest:-$PKG_NOW}"
+            msg "  installed OpenCode version:       ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+            msg ""
+            msg "Nothing was reinstalled and nothing was overwritten."
+            msg "  Change OpenCode version:  bash install-opencode-termux.sh --version <x.y.z>"
+            msg "  Reinstall this package:   bash install-opencode-termux.sh --reinstall"
+            return 0 ;;
+        10)
+            msg ""
+            msg "An update is available."
+            msg ""
+            msg "  installed package version:        $PKG_NOW"
+            msg "  latest available package version: ${latest:-?}"
+            msg "  installed OpenCode version:       ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+            msg ""
+            msg "Only DOCXA package files (installer, updater, docs, compatibility layer) are updated."
+            msg "Your OpenCode build, its binary and your configuration are left exactly as they are."
+            msg ""
+            local go="false"
+            if [ "$ASSUME_YES" = "true" ]; then
+                go="true"
+            elif [ -t 0 ]; then
+                printf '  Update now? (Y/n) '
+                local answer
+                read -r answer || answer=""
+                case "$answer" in ""|y|Y|yes|YES|Yes) go="true" ;; esac
+            else
+                msg "  stdin is not a terminal — not updating on its own."
+                msg "  Run:  $cli update"
+            fi
+            if [ "$go" = "true" ]; then
+                msg ""
+                msg "Updating the DOCXA package (OpenCode is not touched)…"
+                if "$cli" update --prefix "$TARGET_PREFIX"; then
+                    msg ""
+                    ok "DOCXA package updated to $(installed_package_version)."
+                    return 0
+                fi
+                die "the update did not complete — your previous package files are intact
+  Undo it with:  $cli rollback      Diagnose with:  $cli verify"
+            fi
+            msg ""
+            msg "Left everything as it was."
+            msg "  Update later with:  $cli update"
+            return 0 ;;
+        2)
+            msg ""
+            warn "cannot reach GitHub, so an available update could NOT be checked"
+            msg "  This does not mean you are up to date."
+            msg "  Your installation was left untouched."
+            msg "  Retry later:  $cli check"
+            return 2 ;;
+        *)
+            msg ""
+            warn "could not determine whether an update is available"
+            printf '%s\n' "$out" | sed 's/^/  /'
+            msg "  Your installation was left untouched."
+            msg "  Retry with:  $cli check"
+            return 0 ;;
+    esac
+}
+
+PKG_NOW="$(installed_package_version)"
+OC_NOW=""
+[ -n "$PKG_NOW" ] && OC_NOW="$(installed_opencode_version)"
+DOCXA_CLI="$(docxa_cli_path)"
+
+if [ "$UPDATE_ONLY" = "true" ] && [ -z "$PKG_NOW" ]; then
+    die "no DOCXA package is installed in $TARGET_PREFIX — there is nothing to update
+  Install it first:  bash install-opencode-termux.sh"
+fi
+
+if [ -n "$PKG_NOW" ]; then
+    msg "Existing installation detected in $TARGET_PREFIX"
+    msg "  DOCXA package: ${PKG_NOW}    OpenCode: ${OC_NOW:+v$OC_NOW}${OC_NOW:-unknown}"
+    msg ""
+    if [ "$UPDATE_ONLY" = "true" ]; then
+        [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only"
+        update_offer "$DOCXA_CLI"
+        exit $?
+    fi
+    if [ "$CLI_ONLY" != "true" ] && [ "$REINSTALL" != "true" ] && [ -z "$V_SPEC" ] && [ "$DRY_RUN" != "true" ]; then
+        if [ "$UPDATE_CHECK" != "true" ]; then
+            msg "Update check skipped (--no-update-check)."
+            msg "  Check anytime:  ${DOCXA_CLI:-docxa-opencode} check"
+            msg "  Reinstall:      bash install-opencode-termux.sh --reinstall"
+            exit 0
+        fi
+        [ -n "$DOCXA_CLI" ] || die "no docxa-opencode CLI found under $TARGET_PREFIX — repair it with --cli-only, or use --reinstall"
+        update_offer "$DOCXA_CLI"
+        exit $?
+    fi
 fi
 
 # =============================================================== preflight

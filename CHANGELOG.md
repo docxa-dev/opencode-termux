@@ -219,6 +219,43 @@ Input validation and error messages for explicit versions.
   only stopped at `## [`, so every release published since 2.5.1 carried the whole rest of the
   changelog — including sections for older versions — in its notes.
 
+## [1.1.0] — 2026-12-16 — DOCXA package
+
+The installer becomes the single intelligent entry point: it bootstraps itself, detects existing
+installations and offers DOCXA package updates.
+
+### Fixed
+
+- **Direct `curl` installation failed.** README's recommended method downloads
+  `install-opencode-termux.sh` on its own, but the script required `versions.tsv`, `VERSION`,
+  `docxa-opencode`, `launcher/opencode.template` and `scripts/verify-install.sh` to sit next to it,
+  so it stopped at `Error: version manifest not found: …/versions.tsv (is the repository complete?)`.
+  It now detects the incomplete checkout, fetches the repository (shallow `git clone`, or the
+  source tarball via curl/wget when git is absent) into `$PREFIX/var/lib/docxa-opencode/src`,
+  verifies all required files, caches the copy and re-executes from there. A re-run guard plus an
+  explicit file check make a download loop impossible, and a failed download stops with a clear
+  message instead of a half-installed prefix.
+
+### Added
+
+- **Existing-installation detection.** Before installing, the installer reads the metadata it
+  writes (`$PREFIX/etc/docxa-opencode/state.json`, `VERSION`, the launcher marker) — never "does the
+  `opencode` command exist", which could belong to another installation. If DOCXA is present it
+  reports the installed package and OpenCode versions and offers an update instead of reinstalling.
+- **GitHub update offer in the installer.** It runs the existing `docxa-opencode check` (same
+  updater, no second update mechanism), shows installed vs. latest `pkg-v*` release, and asks before
+  applying. Up to date → nothing is reinstalled. Declined → nothing is touched. GitHub unreachable →
+  it says the check failed and never claims you are up to date. Non-interactive stdin → it prints the
+  command instead of auto-updating.
+- New flags: `--update`, `--reinstall`, `--no-update-check`, `--yes`.
+
+### Changed
+
+- `README.md`: the direct download is documented as the recommended method and explains that the
+  script fetches missing project resources itself; the update section documents the installer path
+  (with the exact prompt) alongside `docxa-opencode update`, and keeps the DOCXA-package vs.
+  OpenCode-version distinction explicit.
+
 ## [1.0.10] — 2026-12-16 — DOCXA package
 
 Test-script completion. No runtime change from 1.0.9.

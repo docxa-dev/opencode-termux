@@ -8,7 +8,7 @@ compatibility layer, the version manifest, and a self-updating release system.
 
 | | |
 |---|---|
-| **DOCXA package version** | `1.0.10` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
+| **DOCXA package version** | `1.1.0` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
 | **OpenCode versions offered** | v2.1.4 (stable legacy, default) · v2.5.1 (latest upstream) |
 | **Platform** | native Termux, aarch64 / ARM64, Android 7+ |
 | **Runtime** | Android bionic for Termux itself; GNU glibc isolated under `$PREFIX/glibc` for OpenCode |
@@ -26,7 +26,7 @@ compatibility layer, the version manifest, and a self-updating release system.
 
 ### New installation (recommended)
 
-In Termux:
+Download the installer and run it — no clone needed:
 
 ```bash
 cd ~
@@ -35,13 +35,23 @@ curl -fsSL https://raw.githubusercontent.com/docxa-dev/opencode-termux/main/inst
 bash install-opencode-termux.sh
 ```
 
-Or from a clone, if you prefer to read the scripts first:
+That one file is enough. When the script sees that the rest of the repository is not next to it, it
+fetches the repository itself (a shallow `git clone`, or the source tarball when git is missing)
+into `$PREFIX/var/lib/docxa-opencode/src`, checks that every file it needs is present, and continues
+from that copy. The cached copy is reused by later runs; a download that fails stops with an
+explanation rather than a half-finished install. Nothing needs to be cloned by hand, and there is no
+second script to run.
+
+Prefer to read the scripts first? The clone method is equivalent and skips that download:
 
 ```bash
 git clone https://github.com/docxa-dev/opencode-termux.git
 cd opencode-termux
 bash install-opencode-termux.sh
 ```
+
+Both paths lead to the same installation: same version menu, same dependency handling, same
+detection, same update check.
 
 The installer asks which OpenCode build you want (default: the stable legacy build, v2.1.4),
 then does everything else itself — no manual GLIBC steps, see
@@ -56,6 +66,7 @@ bash install-opencode-termux.sh --version 2.5.1            # latest upstream bui
 bash install-opencode-termux.sh --version latest           # newest official release, resolved now
 bash install-opencode-termux.sh --dry-run                  # audit only, change nothing
 bash install-opencode-termux.sh --cli-only                 # package files only, OpenCode untouched
+bash install-opencode-termux.sh --reinstall                # installed already: force a reinstall
 ```
 
 Run it and launch:
@@ -80,6 +91,10 @@ clean Termux, because that package is not in `termux-main` (details in
 
 ### What the installer does, in order
 
+The installer first makes sure it has the complete repository (fetching it when it was downloaded on
+its own), then checks whether DOCXA OpenCode Termux is already installed in the target prefix — if it
+is, you get the update offer described above instead of an installation. After that:
+
 1. checks it is on **native Termux** (aarch64, not proot, `pkg` + `dpkg` present, not root);
 2. resolves the OpenCode version — menu, `--version`, or the GitHub API for `latest`;
 3. runs **`pkg update`** (bounded retry; a mirror failure is reported and it continues);
@@ -97,21 +112,59 @@ clean Termux, because that package is not in `termux-main` (details in
 11. runs `opencode --version` and asserts it reported the version it installed.
 
 Flags: `--version SPEC`, `--list`, `--cli-only`, `--dry-run`, `--prefix DIR`, `--tarball PATH`,
-`--bundled-glibc`, `--no-bundled-glibc`, `--skip-glibc`, `--force`, `--no-verify`.
+`--bundled-glibc`, `--no-bundled-glibc`, `--skip-glibc`, `--force`, `--no-verify`, `--update`,
+`--reinstall`, `--no-update-check`, `--yes`.
 
 ---
 
 ## Updating an existing installation
 
-Once installed, the **DOCXA package** updates itself from GitHub with one command:
+Two equivalent ways. The one you will use most:
 
 ```bash
 docxa-opencode update
 ```
 
-That is the update command. It does **not** reinstall OpenCode, does not download OpenCode
-binaries, and does not touch your configuration. It updates the installer, the updater, the
-version manifest, the compatibility layer and the documentation.
+Running the installer again works too — it notices the installation and offers the update instead of
+reinstalling:
+
+```bash
+bash install-opencode-termux.sh
+```
+
+```text
+Existing installation detected in /data/data/com.termux/files/usr
+  DOCXA package: 1.1.0    OpenCode: v2.2.6
+
+An update is available.
+
+  installed package version:        1.1.0
+  latest available package version: 1.2.0
+  installed OpenCode version:       v2.2.6
+
+Only DOCXA package files (installer, updater, docs, compatibility layer) are updated.
+Your OpenCode build, its binary and your configuration are left exactly as they are.
+
+  Update now? (Y/n)
+```
+
+What it does in each case:
+
+| Situation | Installer behaviour |
+|---|---|
+| newer `pkg-v*` release published | shows both package versions and asks before updating |
+| already on the newest release | says it is up to date; **reinstalls nothing**, changes nothing |
+| update declined | exits without changing a single file |
+| GitHub unreachable | says the check failed — it never claims you are up to date |
+| stdin is not a terminal | prints the situation and the command to run; never auto-updates |
+| you asked for `--version X` / `--reinstall` | skips the offer and installs what you asked for |
+
+Installer flags for this path: `--update` (check and apply without prompting), `--no-update-check`,
+`--reinstall`, `--yes`.
+
+An update does **not** reinstall OpenCode, does not download OpenCode binaries, and does not touch
+your configuration. It updates the installer, the updater, the version manifest, the compatibility
+layer and the documentation.
 
 | Command | Purpose |
 |---|---|
