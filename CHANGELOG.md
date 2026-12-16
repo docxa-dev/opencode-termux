@@ -186,6 +186,29 @@ Input validation and error messages for explicit versions.
   `no DOCXA package release "pkg-vX.Y.Z" (or it carries no …tar.gz)` and points at
   `docxa-opencode versions`, instead of a bare `curl: (22)` 404 line.
 
+## [1.0.9] — 2026-12-16 — DOCXA package
+
+`update` and `rollback` no longer act on a prefix where nothing is installed.
+
+### Fixed
+
+- **`docxa-opencode update --prefix <dir>` installed a package into a prefix that had none.** It
+  printed `installed package: none`, created `$PREFIX/etc/docxa-opencode`, "applied" the release
+  into it and then failed with `install: cannot create regular file …/bin/docxa-opencode.new: No
+  such file or directory` — a half-installed prefix with no launcher and no binary. `update` now
+  stops with exit 20 and points at the installer. (`--offline-tarball` and `--force` still
+  override, for seeding on purpose.)
+- **`rollback` on such a prefix reported a successful rollback.** It found the backup set that the
+  failed update above had just created there, restored package files into an empty prefix and
+  exited 0. It now requires the package to be installed and exits 20 otherwise.
+- A missing `bin/` in the target prefix now fails with `no bin directory in <prefix> — is this a
+  Termux prefix?` before anything is written, instead of mid-apply.
+
+### Changed
+
+- `scripts/test-update-system.sh` case 12 covers both: bad arguments are rejected with a readable
+  message, an uninstalled prefix exits 20 for `update` *and* `rollback`, and nothing is created.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

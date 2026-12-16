@@ -498,6 +498,7 @@ plan_and_apply() {  # plan_and_apply <payload-root> <target-version>
     done
 
     if [ -f "$payload/$PKG_NAME" ]; then
+        [ -d "$PREFIX_DIR/bin" ] || die 1 "no bin directory in $PREFIX_DIR — is this a Termux prefix?"
         install -m 0755 "$payload/$PKG_NAME" "$PREFIX_DIR/bin/$PKG_NAME.new"
         mv -f "$PREFIX_DIR/bin/$PKG_NAME.new" "$PREFIX_DIR/bin/$PKG_NAME"
         ok "CLI: $PREFIX_DIR/bin/$PKG_NAME (package $target)"
@@ -591,7 +592,8 @@ verify_cmd() {
 }
 
 rollback_cmd() {
-    [ -d "$BACKUP_ROOT" ] || die 1 "no backups found under $BACKUP_ROOT"
+    [ -n "$(installed_pkg_version)" ] || die 20 "the DOCXA package is not installed in $PREFIX_DIR — there is nothing to roll back"
+    [ -d "$BACKUP_ROOT" ] || die 1 "no backups found under $BACKUP_ROOT in this prefix"
     local set="${ROLLBACK_TO:-}"
     [ -n "$set" ] || set="$(ls -1 "$BACKUP_ROOT" | sort | tail -n1)"
     local dir="$BACKUP_ROOT/$set"
@@ -621,6 +623,14 @@ rollback_cmd() {
 }
 
 update_cmd() {
+    # Nothing installed here? Then this is not an update — say so and leave the
+    # prefix exactly as it is (creating the package dir first would make a
+    # half-installed prefix look installed).
+    if [ -z "$(installed_pkg_version)" ] && [ -z "$OFFLINE_TARBALL" ] && [ "$FORCE" != true ]; then
+        die 20 "the DOCXA package is not installed in $PREFIX_DIR — nothing to update
+  Install it first:  bash install-opencode-termux.sh
+  Package/updater only:  bash install-opencode-termux.sh --cli-only"
+    fi
     mkdir -p "$DOCXA_HOME" "$CACHE"
     acquire_lock
     UPDATE_TMP="$(mktemp -d)"
