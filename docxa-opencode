@@ -115,7 +115,16 @@ json_field() {  # json_field <file> <key>
         || true
 }
 sha256_of()     { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-normalize_ver() { printf '%s' "${1#v}" | sed 's/-.*$//'; }
+normalize_ver() {  # 1.0.7, v1.0.7 and pkg-v1.0.7 all mean 1.0.7
+    local v="${1#pkg-}"; v="${v#v}"; printf '%s' "${v%%-*}"
+}
+require_ver() {   # echo the version, or stop with a readable message
+    local v; v="$(normalize_ver "$1")"
+    case "$v" in
+        [0-9]*.[0-9]*.[0-9]*) printf '%s' "$v" ;;
+        *) die 1 "not a version: '$1' (expected X.Y.Z — e.g. 1.0.7, v1.0.7 or pkg-v1.0.7)" ;;
+    esac
+}
 ver_gt() {  # ver_gt A B -> true when A > B
     local -a a b; local i x y
     IFS='.' read -r -a a <<<"$(normalize_ver "$1")"
@@ -655,7 +664,14 @@ update_cmd() {
         tb="$OFFLINE_TARBALL"; step "using local package tarball: $tb"
     else
         step "downloading $asset"
-        download "$DL_BASE/$tag/$asset" "$tb" || die 2 "download failed: $DL_BASE/$tag/$asset"
+        if ! download "$DL_BASE/$tag/$asset" "$tb"; then
+            if [ -n "$PKG_TARGET" ]; then
+                die 2 "no DOCXA package release \"$tag\" (or it carries no $asset)
+  Published package versions:  docxa-opencode versions
+  Note: OpenCode build tags such as v2.5.1 are not package releases."
+            fi
+            die 2 "download failed: $DL_BASE/$tag/$asset"
+        fi
     fi
     [ -f "$tb" ] || die 1 "package tarball not found: $tb"
     gzip -t "$tb" 2>/dev/null || die 1 "$tb is not a valid gzip archive (interrupted download? delete it and retry)"
@@ -765,13 +781,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --check)            CHECK_ONLY=true; shift ;;
         --dry-run)          DRY_RUN=true; shift ;;
-        --version)          PKG_TARGET="$(normalize_ver "${2:?--version needs a value}")"; shift 2 ;;
+        --version)          PKG_TARGET="$(require_ver "${2:?--version needs a value}")"; shift 2 ;;
         --force)            FORCE=true; shift ;;
         --keep-local)       KEEP_LOCAL=true; shift ;;
-        --with-opencode)    WITH_OPENCODE="${2:?--with-opencode needs a value}"; shift 2 ;;
+        --with-opencode)    WITH_OPENCODE="$(require_ver "${2:?--with-opencode needs a value}")"; shift 2 ;;
         --relaunch)         RELAUNCH=true; shift ;;
         --offline-tarball)  OFFLINE_TARBALL="${2:?--offline-tarball needs a path}"; shift 2 ;;
-        --release-version)  OFFLINE_VERSION="$(normalize_ver "${2:?--release-version needs a value}")"; PKG_TARGET="$OFFLINE_VERSION"; shift 2 ;;
+        --release-version)  OFFLINE_VERSION="$(require_ver "${2:?--release-version needs a value}")"; PKG_TARGET="$OFFLINE_VERSION"; shift 2 ;;
         --sha256)           OFFLINE_SHA="${2:?--sha256 needs a value}"; shift 2 ;;
         --to)               ROLLBACK_TO="${2:?--to needs a set id}"; shift 2 ;;
         --prefix)           PREFIX_DIR="${2:?--prefix needs a directory}"; shift 2

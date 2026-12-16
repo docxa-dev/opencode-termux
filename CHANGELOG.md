@@ -166,6 +166,26 @@ The real fix for running the installer from the installed package directory.
   had already been installed. Source and destination are now compared and skipped when identical.
   1.0.6 fixed only the CLI, which was not the whole story.
 
+## [1.0.8] — 2026-12-16 — DOCXA package
+
+Input validation and error messages for explicit versions.
+
+### Fixed
+
+- **`--release-version pkg-v1.0.7` was parsed as `pkg`.** `normalize_ver` stripped only a leading
+  `v` and then everything after the first `-`, turning `pkg-v1.0.7` into `pkg`. Version arguments
+  are now normalised properly (`1.0.7`, `v1.0.7` and `pkg-v1.0.7` all mean `1.0.7`) and are
+  validated: `--version banana` and `--with-opencode nope` now stop with
+  `not a version: 'banana' (expected X.Y.Z …)` instead of building a nonsense URL.
+- **`require_ver` called `die` without an exit code**, so the message was consumed as the exit
+  status and bash printed "numeric argument required".
+
+### Changed
+
+- Requesting a package version that has no GitHub release now reports
+  `no DOCXA package release "pkg-vX.Y.Z" (or it carries no …tar.gz)` and points at
+  `docxa-opencode versions`, instead of a bare `curl: (22)` 404 line.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

@@ -235,6 +235,24 @@ if [ "${DOCXA_TEST_WITH_OPENCODE:-0}" = "1" ]; then
     sleep 1
 fi
 
+# =================================================================== 12. argument validation
+hdr "12. bad input is rejected with a readable message"
+B="$S/bad"; mkdir -p "$B"
+run_bad() {  # run_bad <label> <expected-exit> <expected-text> <args...>
+    local label="$1" want="$2" text="$3"; shift 3
+    out="$("$CLI" "$@" 2>&1)"; rc=$?
+    chk "$label -> exit $want" "$want" "$rc"
+    printf '%s' "$out" | grep -qi -- "$text" && pass "$label named the cause" \
+        || fail "$label named the cause" "wanted /$text/" "$out"
+}
+run_bad "version 'banana'"        1 "not a version"   update --prefix "$B" --version banana --dry-run
+run_bad "with-opencode 'nope'"    1 "not a version"   update --prefix "$B" --with-opencode nope --dry-run
+run_bad "unknown option"          1 "unknown option"  update --prefix "$B" --nonsense
+run_bad "unknown command"         1 "unknown command" frobnicate
+run_bad "missing package"        20 "not installed"   update --prefix "$B"
+run_bad "rollback with no backup" 1 "no backup"       rollback --prefix "$B"
+chk "nothing was created" "" "$(ls -A "$B" 2>/dev/null)"
+
 printf '\n================ SUMMARY ================\n'
 printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] && printf 'RESULT: all checks passed\n' || printf 'RESULT: %s failure(s)\n' "$FAIL"
