@@ -219,6 +219,17 @@ Input validation and error messages for explicit versions.
   only stopped at `## [`, so every release published since 2.5.1 carried the whole rest of the
   changelog — including sections for older versions — in its notes.
 
+## [1.1.1] — 2026-12-16 — DOCXA package
+
+Test-script setup fix. No runtime change from 1.1.0.
+
+### Fixed
+
+- `scripts/test-update-system.sh` cases 13 and 14 were priming their sandboxes wrongly (the first
+  tried to pin a version into a prefix with no package at all, and the bootstrap case looked for the
+  downloaded file in the wrong directory and then used a second prefix, so the cache could not be
+  reused). Both are fixed; the suite is back to 105 checks, 0 failures.
+
 ## [1.1.0] — 2026-12-16 — DOCXA package
 
 The installer becomes the single intelligent entry point: it bootstraps itself, detects existing
