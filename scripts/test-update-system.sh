@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# DOCXA OpenCode Termux — end-to-end tests for the update system.
+#
+#   bash scripts/test-update-system.sh
+#
+# Everything here runs for real, in a throwaway prefix: an existing OpenCode installation is
+# simulated, the package is adopted, updated from the published GitHub release, upgraded from a
+# locally built newer package, rolled back, and pushed through the failure paths.
+#
+# Nothing outside the temporary directory is touched. Set DOCXA_KEEP_TEST_DIR=1 to keep it.
+# Exit status is the number of failed checks (0 = all passed).
+#
+# Requirements: network access to api.github.com and github.com for the published-release case.
+set -u
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLI_SRC="$REPO/docxa-opencode"
+PKGVER="$(head -n1 "$REPO/VERSION" | tr -d '[:space:]')"
+OLD="0.9.0"          # pretend the sandbox is on an older package
+FAKE="99.0.0"        # a locally built package newer than anything published
+S="${DOCXA_TEST_DIR:-$(mktemp -d)}"
+SBX="$S/sandbox"
+
+PASS=0; FAIL=0
+chk()   { if [ "$2" = "$3" ]; then printf '  PASS  %s\n' "$1"; PASS=$((PASS+1));
+          else printf '  FAIL  %s\n        expected: %s\n        actual:   %s\n' "$1" "$2" "$3"; FAIL=$((FAIL+1)); fi; }
+hdr()   { printf '\n=== %s ===\n' "$*"; }
+h()     { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+field() { sed -n "s/.*\"$2\": \"\{0,1\}\([^\",]*\)\"\{0,1\}.*/\1/p" "$1" | head -n1; }
+
+cleanup() { [ "${DOCXA_KEEP_TEST_DIR:-0}" = "1" ] || rm -rf "$S"; }
+trap cleanup EXIT
+
+rm -rf "$S"; mkdir -p "$SBX/bin" "$SBX/lib/opencode-226"
+
+# ---- simulate an existing OpenCode installation that DOCXA did not install
+cat >"$SBX/bin/opencode" <<'EOF'
+#!/data/data/com.termux/files/usr/bin/bash
+BIN="$PREFIX/lib/opencode-226/opencode"
+PORT="${OPENCODE_PORT:-43197}"
+run() { exec "$BIN" "$@"; }
+run "$@"
+EOF
+printf 'FAKE-OPENCODE-BINARY\n' >"$SBX/lib/opencode-226/opencode"
+chmod 0755 "$SBX/bin/opencode" "$SBX/lib/opencode-226/opencode"
+ln -s "$PREFIX/glibc" "$SBX/glibc"
+LAUNCHER="$(h "$SBX/bin/opencode")"
+BINARY="$(h "$SBX/lib/opencode-226/opencode")"
+STATE="$SBX/etc/docxa-opencode/state.json"
+
+# =================================================================== 1. adoption
+hdr "1. --cli-only adoption of an existing installation"
+bash "$REPO/install-opencode-termux.sh" --prefix "$SBX" --cli-only >"$S/1.log" 2>&1
+chk "installer exit code" 0 $?
+grep -q "not DOCXA-managed" "$S/1.log" && chk "foreign launcher recognised" yes yes || chk "foreign launcher recognised" yes no
+chk "CLI installed"          yes "$([ -x "$SBX/bin/docxa-opencode" ] && echo yes || echo no)"
+chk "package version"        "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+chk "state written"          "$PKGVER" "$(field "$STATE" docxa_package_version)"
+chk "launcher not managed"   false "$(field "$STATE" launcher_managed)"
+chk "launcher untouched"     "$LAUNCHER" "$(h "$SBX/bin/opencode")"
+chk "OpenCode binary untouched" "$BINARY" "$(h "$SBX/lib/opencode-226/opencode")"
+chk "no OpenCode binary written" "" "$(ls "$SBX/lib" | grep -v '^opencode-226$')"
+
+# =================================================================== 2. status/verify/check
+hdr "2. status, verify, check"
+"$SBX/bin/docxa-opencode" status --prefix "$SBX" >"$S/2status.log" 2>&1
+chk "status exit" 0 $?
+grep -q "DOCXA package:     $PKGVER" "$S/2status.log" && chk "status shows the package version" yes yes || chk "status shows the package version" yes no
+grep -q "not DOCXA-managed" "$S/2status.log" && chk "status flags the foreign launcher" yes yes || chk "status flags the foreign launcher" yes no
+"$SBX/bin/docxa-opencode" verify --prefix "$SBX" >"$S/2verify.log" 2>&1
+chk "verify exit" 0 $?
+"$SBX/bin/docxa-opencode" check --prefix "$SBX" >"$S/2check.log" 2>&1
+chk "check exit (up to date)" 0 $?
+
+# =================================================================== 3. real update
+hdr "3. real update from the published GitHub release"
+printf '%s\n' "$OLD" >"$SBX/etc/docxa-opencode/VERSION"
+sed -i "s/\"docxa_package_version\": \"[^\"]*\"/\"docxa_package_version\": \"$OLD\"/" "$STATE"
+printf 'my local changelog note\n' >>"$SBX/etc/docxa-opencode/CHANGELOG.md"
+printf 'CHANNEL=stable\nAUTO_CHECK=1\n' >"$SBX/etc/docxa-opencode/docxa-opencode.conf"
+CONF="$(h "$SBX/etc/docxa-opencode/docxa-opencode.conf")"
+
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" >"$S/3.log" 2>&1
+chk "update exit" 0 $?
+chk "saw the old package version" yes "$(grep -q "installed package: $OLD" "$S/3.log" && echo yes || echo no)"
+chk "resolved $PKGVER from GitHub" yes "$(grep -q "target package:    $PKGVER" "$S/3.log" && echo yes || echo no)"
+chk "checksum verified"            yes "$(grep -qi "sha256 verified" "$S/3.log" && echo yes || echo no)"
+chk "local edit detected"          yes "$(grep -q "you edited CHANGELOG.md" "$S/3.log" && echo yes || echo no)"
+chk "reports OpenCode untouched"   yes "$(grep -q "OpenCode was not modified" "$S/3.log" && echo yes || echo no)"
+chk "package now $PKGVER"          "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+chk "state now $PKGVER"            "$PKGVER" "$(field "$STATE" docxa_package_version)"
+chk "last_updated_from"            "$OLD"    "$(field "$STATE" last_updated_from)"
+chk "CLI reports $PKGVER"          "$PKGVER" "$("$SBX/bin/docxa-opencode" --version-cli)"
+chk "config preserved"             "$CONF"   "$(h "$SBX/etc/docxa-opencode/docxa-opencode.conf")"
+chk "in-progress marker cleared"   ""        "$(field "$STATE" update_in_progress)"
+chk "launcher untouched"           "$LAUNCHER" "$(h "$SBX/bin/opencode")"
+chk "OpenCode binary untouched"    "$BINARY"   "$(h "$SBX/lib/opencode-226/opencode")"
+BK="$(ls -1 "$SBX/etc/docxa-opencode/backups" | head -n1)"
+chk "edited file backed up"        yes "$([ -f "$SBX/etc/docxa-opencode/backups/$BK/files/CHANGELOG.md" ] && echo yes || echo no)"
+chk "backup has the user's text"   yes "$(grep -q 'my local changelog note' "$SBX/etc/docxa-opencode/backups/$BK/files/CHANGELOG.md" 2>/dev/null && echo yes || echo no)"
+chk "pre-update state backed up"   yes "$([ -f "$SBX/etc/docxa-opencode/backups/$BK/state.json" ] && echo yes || echo no)"
+chk "pre-update hashes backed up"  yes "$([ -f "$SBX/etc/docxa-opencode/backups/$BK/managed.sha256" ] && echo yes || echo no)"
+
+hdr "3b. update again -> nothing to do"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" >"$S/3b.log" 2>&1
+chk "no-op update exit" 0 $?
+chk "says already current" yes "$(grep -q "already at DOCXA package $PKGVER" "$S/3b.log" && echo yes || echo no)"
+chk "no-op changed nothing" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+
+# =================================================================== 4. check finds an update
+hdr "4. check reports an available update"
+printf '%s\n' "$OLD" >"$SBX/etc/docxa-opencode/VERSION"
+sed -i "s/\"docxa_package_version\": \"[^\"]*\"/\"docxa_package_version\": \"$OLD\"/" "$STATE"
+"$SBX/bin/docxa-opencode" check --prefix "$SBX" >"$S/4.log" 2>&1
+chk "check exit 10" 10 $?
+chk "says update available" yes "$(grep -q "update available" "$S/4.log" && echo yes || echo no)"
+printf '%s\n' "$PKGVER" >"$SBX/etc/docxa-opencode/VERSION"
+sed -i "s/\"docxa_package_version\": \"[^\"]*\"/\"docxa_package_version\": \"$PKGVER\"/" "$STATE"
+
+# =================================================================== 5. newer package, offline
+hdr "5. offline upgrade to a locally built newer package ($FAKE)"
+B="$S/build"; rm -rf "$B"; mkdir -p "$B/root"
+( cd "$REPO" && for f in docxa-opencode VERSION versions.tsv install-opencode-termux.sh CHANGELOG.md \
+      README.md LICENSE THIRD-PARTY-NOTICES.md launcher/opencode.template scripts/verify-install.sh \
+      scripts/release.sh docs/GLIBC.md docs/VERSIONS.md docs/UPDATES.md docs/RELEASING.md \
+      docs/ORIGINAL-README.md; do
+    mkdir -p "$B/root/$(dirname "$f")"; cp -p "$f" "$B/root/$f"; done )
+printf '%s\n' "$FAKE" >"$B/root/VERSION"
+sed -i 's/^PKG_VERSION="[^"]*"/PKG_VERSION="'"$FAKE"'"/' "$B/root/docxa-opencode"
+printf '\n## [%s] — synthetic test build\n' "$FAKE" >>"$B/root/CHANGELOG.md"
+( cd "$B/root" && tar -czf "$B/pkg.tar.gz" --transform "s,^,docxa-opencode-$FAKE/," . )
+SHA="$(h "$B/pkg.tar.gz")"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --offline-tarball "$B/pkg.tar.gz" \
+    --release-version "$FAKE" --sha256 "$SHA" >"$S/5.log" 2>&1
+chk "offline upgrade exit" 0 $?
+chk "package now $FAKE" "$FAKE" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+chk "CLI now $FAKE"     "$FAKE" "$("$SBX/bin/docxa-opencode" --version-cli)"
+chk "launcher untouched" "$LAUNCHER" "$(h "$SBX/bin/opencode")"
+chk "binary untouched"   "$BINARY"   "$(h "$SBX/lib/opencode-226/opencode")"
+"$SBX/bin/docxa-opencode" verify --prefix "$SBX" >"$S/5v.log" 2>&1
+chk "verify after upgrade" 0 $?
+
+# =================================================================== 6. rollback
+hdr "6. rollback"
+"$SBX/bin/docxa-opencode" rollback --prefix "$SBX" >"$S/6.log" 2>&1
+chk "rollback exit" 0 $?
+chk "rolled back to $PKGVER" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+chk "config intact after rollback" "CHANNEL=stable" "$(head -n1 "$SBX/etc/docxa-opencode/docxa-opencode.conf")"
+chk "launcher untouched by rollback" "$LAUNCHER" "$(h "$SBX/bin/opencode")"
+
+# =================================================================== 7. failure paths
+hdr "7. failure paths"
+: >"$S/7.log"
+DOCXA_API_BASE="http://127.0.0.1:9" DOCXA_RAW_BASE="http://127.0.0.1:9" \
+  "$SBX/bin/docxa-opencode" update --prefix "$SBX" --force >>"$S/7.log" 2>&1
+chk "unreachable API -> exit 2" 2 $?
+chk "unreachable API wrote nothing" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+
+printf 'not a real tarball\n' >"$S/bad.tar.gz"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force --offline-tarball "$S/bad.tar.gz" \
+  --release-version 98.0.0 --sha256 "$(printf '0%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64)" >>"$S/7.log" 2>&1
+chk "not-a-tarball -> exit 1" 1 $?
+chk "not-a-tarball named the cause" yes "$(grep -q "not a valid gzip" "$S/7.log" && echo yes || echo no)"
+chk "not-a-tarball changed nothing" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force --offline-tarball "$B/pkg.tar.gz" \
+  --release-version 98.0.0 --sha256 "$(printf '1%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64)" >>"$S/7.log" 2>&1
+chk "tampered payload -> exit 1" 1 $?
+chk "sha256 mismatch reported" yes "$(grep -q "sha256 mismatch" "$S/7.log" && echo yes || echo no)"
+chk "tampered payload changed nothing" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+
+BROKEN="$S/broken"; rm -rf "$BROKEN"; cp -a "$B/root" "$BROKEN"
+printf '99.0.1\n' >"$BROKEN/VERSION"
+sed -i 's/^PKG_VERSION="[^"]*"/PKG_VERSION="99.0.1"/' "$BROKEN/docxa-opencode"
+printf 'if [ -z "$x" ; then\n' >"$BROKEN/scripts/verify-install.sh"
+( cd "$BROKEN" && tar -czf "$S/broken.tar.gz" --transform 's,^,docxa-opencode-99.0.1/,' . )
+BSHA="$(h "$S/broken.tar.gz")"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force --offline-tarball "$S/broken.tar.gz" \
+  --release-version 99.0.1 --sha256 "$BSHA" >>"$S/7.log" 2>&1
+chk "broken payload script -> exit 1" 1 $?
+chk "syntax check caught it" yes "$(grep -q "failed a syntax check" "$S/7.log" && echo yes || echo no)"
+chk "broken payload changed nothing" "$PKGVER" "$(cat "$SBX/etc/docxa-opencode/VERSION")"
+
+( exec 9>>"$SBX/etc/docxa-opencode/.lock"; flock -n 9 || exit 1; printf 'held\n' >&9; sleep 6 ) &
+LOCKPID=$!
+sleep 1
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force >>"$S/7.log" 2>&1
+chk "concurrent update -> exit 3" 3 $?
+chk "lock contention reported" yes "$(grep -q "already running" "$S/7.log" && echo yes || echo no)"
+wait "$LOCKPID" 2>/dev/null
+
+# =================================================================== 8. interruption
+hdr "8. interrupted update is detected and repairable"
+sed -i 's/"update_in_progress": "[^"]*"/"update_in_progress": "99.0.0"/' "$STATE"
+"$SBX/bin/docxa-opencode" verify --prefix "$SBX" >"$S/8.log" 2>&1
+chk "verify fails on interrupted state" 1 $?
+chk "verify names the interruption" yes "$(grep -q "interrupted" "$S/8.log" && echo yes || echo no)"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force --offline-tarball "$B/pkg.tar.gz" \
+  --release-version "$FAKE" --sha256 "$SHA" >"$S/8b.log" 2>&1
+chk "repair update exit" 0 $?
+chk "in-progress marker cleared" "" "$(field "$STATE" update_in_progress)"
+"$SBX/bin/docxa-opencode" verify --prefix "$SBX" >"$S/8c.log" 2>&1
+chk "verify healthy after repair" 0 $?
+
+# =================================================================== 9. dry run
+hdr "9. dry run changes nothing"
+BEFORE="$(h "$SBX/etc/docxa-opencode/VERSION")"
+"$SBX/bin/docxa-opencode" update --prefix "$SBX" --force --dry-run --offline-tarball "$B/pkg.tar.gz" \
+  --release-version "$FAKE" --sha256 "$SHA" >"$S/9.log" 2>&1
+chk "dry run exit" 0 $?
+chk "dry run changed nothing" "$BEFORE" "$(h "$SBX/etc/docxa-opencode/VERSION")"
+chk "dry run says so" yes "$(grep -q "nothing was changed" "$S/9.log" && echo yes || echo no)"
+
+# =================================================================== 10. release safety
+hdr "10. release tooling refuses to reuse a published version"
+( cd "$REPO" && bash scripts/release.sh "$PKGVER" --dry-run ) >"$S/10.log" 2>&1
+chk "duplicate tag refused" 1 $?
+chk "duplicate tag explained" yes "$(grep -q "already exists" "$S/10.log" && echo yes || echo no)"
+
+printf '\n================ SUMMARY ================\n'
+printf 'PASS: %s   FAIL: %s\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ] && printf 'RESULT: all checks passed\n' || printf 'RESULT: %s failure(s)\n' "$FAIL"
+exit "$FAIL"

@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-PKG_VERSION="1.0.0"          # DOCXA package version — must match ./VERSION
+PKG_VERSION="1.0.1"          # DOCXA package version — must match ./VERSION
 PKG_NAME="docxa-opencode"
 REPO_SLUG="docxa-dev/opencode-termux"
 REPO_URL="https://github.com/$REPO_SLUG"
@@ -128,6 +128,7 @@ ver_gt() {  # ver_gt A B -> true when A > B
     done
     return 1
 }
+ver_ge() { ver_gt "$1" "$2" || [ "$(normalize_ver "$1")" = "$(normalize_ver "$2")" ]; }
 http_get() {  # http_get <url> <out>  — quiet, retrying
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 -o "$2" "$1"
@@ -239,14 +240,16 @@ acquire_lock() {
         warn "flock not available — skipping the concurrent-update lock"
         return 0
     fi
-    if ! exec {LOCK_FD}>>"$LOCK" 2>/dev/null; then
-        warn "could not open the lock file; continuing without it"
-        LOCK_FD=""
+    # NOTE: never put a redirect on `exec` here — it would persist for the whole
+    # script and silently send every later error message to /dev/null.
+    if ! printf '' >>"$LOCK" 2>/dev/null; then
+        warn "could not write the lock file; continuing without it"
         return 0
     fi
+    exec {LOCK_FD}>>"$LOCK"
     if ! flock -n "$LOCK_FD"; then
         local holder; holder="$(tail -n1 "$LOCK" 2>/dev/null || true)"
-        exec {LOCK_FD}>&- 2>/dev/null || true
+        exec {LOCK_FD}>&-
         LOCK_FD=""
         die 3 "another ${PKG_NAME} update is already running${holder:+ (pid $holder)}. If that is wrong, remove $LOCK"
     fi
@@ -254,10 +257,11 @@ acquire_lock() {
 }
 release_lock() {
     [ -n "$LOCK_FD" ] || return 0
-    flock -u "$LOCK_FD" 2>/dev/null || true
-    exec {LOCK_FD}>&- 2>/dev/null || true
+    flock -u "$LOCK_FD" || true
+    exec {LOCK_FD}>&-
     LOCK_FD=""
-    rm -f "$LOCK"
+    rm -f "$LOCK" 2>/dev/null || true
+    return 0
 }
 
 # ------------------------------------------------------------------ github
@@ -546,7 +550,7 @@ verify_cmd() {
     fi
     local l subdir; l="$(launcher_path)"; subdir="$(launcher_bin_subdir)"
     if [ -f "$l" ]; then
-        if [ -n "$subdir" ] && [ -x "$PREFIX_DIR/lib/$subdir/opencode" ]; then
+        if [ -n "$subdir" ] && [ -f "$PREFIX_DIR/lib/$subdir/opencode" ]; then
             ok "OpenCode binary present: lib/$subdir/opencode"
         else
             warn "launcher present but its binary was not found (lib/${subdir:-?})"; fails=$((fails+1))
@@ -602,9 +606,11 @@ rollback_cmd() {
 update_cmd() {
     mkdir -p "$DOCXA_HOME" "$CACHE"
     acquire_lock
-    local tmp; tmp="$(mktemp -d)"
-    local cleaned=false
-    finish() { if [ "$cleaned" = false ]; then cleaned=true; rm -rf "$tmp"; fi; release_lock; }
+    UPDATE_TMP="$(mktemp -d)"
+    UPDATE_CLEANED=false
+    # NOTE: the EXIT trap runs after this function returns, so it must not touch
+    # its locals — with `set -u` an unbound local turns a successful run into 1.
+    finish() { if [ "$UPDATE_CLEANED" = false ]; then UPDATE_CLEANED=true; rm -rf "$UPDATE_TMP"; fi; release_lock; }
     trap finish EXIT
 
     local installed; installed="$(installed_pkg_version)"
@@ -613,7 +619,7 @@ update_cmd() {
         target="$PKG_TARGET"; tag="$TAG_PREFIX$target"; source="explicit"
         asset="${ASSET_NAME:-$PKG_NAME-$target.tar.gz}"; digest="${OFFLINE_SHA:-}"
     else
-        if ! line="$(latest_package_release "$tmp")"; then
+        if ! line="$(latest_package_release "$UPDATE_TMP")"; then
             die 2 "could not reach GitHub ($API_BASE) — check your network and retry"
         fi
         IFS=$'\t' read -r target tag asset digest source <<<"$line"
@@ -624,10 +630,15 @@ update_cmd() {
     msg "  installed package: ${installed:-none}"
     msg "  target package:    $target   ($tag, via $source)"
 
-    if [ -n "$installed" ] && [ "$target" = "$installed" ] && [ "$FORCE" != true ] && [ -z "$WITH_OPENCODE" ]; then
+    if [ -n "$installed" ] && [ "$FORCE" != true ] && [ -z "$WITH_OPENCODE" ] && ver_ge "$installed" "$target"; then
         msg ""
-        ok "already at DOCXA package $target — nothing to do"
-        step "OpenCode was not touched. Use --force to re-apply, --version X.Y.Z to pin a release."
+        if [ "$target" = "$installed" ]; then
+            ok "already at DOCXA package $target — nothing to do"
+        else
+            ok "installed DOCXA package $installed is newer than the latest published release ($target)"
+            step "nothing to do; --force re-applies $target, --version X.Y.Z pins another release"
+        fi
+        step "OpenCode was not touched."
         return 0
     fi
 
@@ -650,7 +661,7 @@ update_cmd() {
   got      $got
   (delete $tb and retry if the download was interrupted)"; fi
     else
-        local sums="$tmp/SHA256SUMS"
+        local sums="$UPDATE_TMP/SHA256SUMS"
         if http_get "$DL_BASE/$tag/SHA256SUMS" "$sums" 2>/dev/null; then
             expect="$(grep -E "[[:space:]]\*?${asset//./\\.}$" "$sums" | awk '{print $1}' | head -n1)"
             [ -n "$expect" ] || expect="$(head -n1 "$sums" | awk '{print $1}')"
@@ -661,7 +672,7 @@ update_cmd() {
         fi
     fi
 
-    local stage="$tmp/payload"; mkdir -p "$stage"
+    local stage="$UPDATE_TMP/payload"; mkdir -p "$stage"
     tar -xzf "$tb" -C "$stage" || die 1 "could not extract $tb"
     local root pv
     root="$(find "$stage" -maxdepth 2 -name VERSION -type f -exec dirname {} \; 2>/dev/null | head -n1)"
@@ -681,7 +692,7 @@ update_cmd() {
 
     plan_and_apply "$root" "$target"
 
-    if [ "$DRY_RUN" = true ]; then release_lock; cleaned=true; rm -rf "$tmp"; trap - EXIT; return 0; fi
+    if [ "$DRY_RUN" = true ]; then release_lock; UPDATE_CLEANED=true; rm -rf "$UPDATE_TMP"; trap - EXIT; return 0; fi
 
     msg ""
     msg "Verifying the update"
@@ -694,7 +705,7 @@ update_cmd() {
     fi
     if [ -f "$(launcher_path)" ]; then
         local lsub; lsub="$(launcher_bin_subdir)"
-        if [ -n "$lsub" ] && [ -x "$PREFIX_DIR/lib/$lsub/opencode" ]; then
+        if [ -n "$lsub" ] && [ -f "$PREFIX_DIR/lib/$lsub/opencode" ]; then
             ok "OpenCode still installed and untouched: lib/$lsub/opencode"
         else
             warn "the launcher's OpenCode binary was not found under lib/ — check: opencode --version"
@@ -717,13 +728,14 @@ update_cmd() {
     ok "DOCXA package $target applied${installed:+ (from $installed)}"
     msg "  OpenCode was not modified. Your configuration was not touched."
     msg "  Check anytime: $PKG_NAME status"
-    release_lock; cleaned=true; rm -rf "$tmp"; trap - EXIT
+    release_lock; UPDATE_CLEANED=true; rm -rf "$UPDATE_TMP"; trap - EXIT
     return 0
 }
 
 # ------------------------------------------------------------------- main
 CMD=""; PKG_TARGET=""; WITH_OPENCODE=""; ASSET_NAME=""
 OFFLINE_TARBALL=""; OFFLINE_SHA=""; OFFLINE_VERSION=""
+UPDATE_TMP=""; UPDATE_CLEANED=true
 DRY_RUN=false; FORCE=false; KEEP_LOCAL=false; RELAUNCH=false; QUIET=false
 CHECK_ONLY=false; ROLLBACK_TO=""
 

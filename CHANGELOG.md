@@ -71,6 +71,39 @@ documentation.
 - The OpenCode installation is unchanged by a package update: launcher and binary hashes identical
   before and after, `opencode --version` unchanged.
 
+## [1.0.1] — 2026-12-16 — DOCXA package
+
+Fixes three defects that the end-to-end update tests found in 1.0.0, and ships those tests.
+
+### Fixed
+
+- **An update could silently downgrade.** The "nothing to do" check compared the published version
+  for *equality* only, so an installation that was newer than the latest published release (a
+  hand-built package, or a pre-release) was replaced by the older release. Ordering is now
+  compared: an installed version at or above the latest published release is left alone unless
+  `--force` is given.
+- **Error messages could vanish.** `acquire_lock` opened the lock file with
+  `exec {FD}>>file 2>/dev/null`. A redirect attached to `exec` applies to the whole shell, so every
+  later message on stderr — including the `Error:` explanation of a failed update — went to
+  `/dev/null`. The lock file is now checked for writability first and opened without a redirect.
+- **A successful no-op could exit 1.** The EXIT trap referenced function-local variables that no
+  longer exist when the trap runs; with `set -u` that is an unbound-variable error, turning a
+  successful "already up to date" into exit status 1. The cleanup state is now global.
+
+### Changed
+
+- `verify` requires the OpenCode binary to be *present*, not executable: a launcher can legitimately
+  point at a file whose mode was changed by a restore.
+
+### Added
+
+- `scripts/test-update-system.sh` — end-to-end tests, all executed for real: adopting an existing
+  installation with `--cli-only`, a real update from the published GitHub release, configuration
+  preservation, local-edit backup, an offline upgrade to a newer package, rollback,
+  interrupted-update detection and repair, a tampered payload, an unreachable API, lock contention,
+  a payload with a broken script, and the release tool refusing to reuse a tag. It prints a
+  PASS/FAIL summary and exits non-zero on failure.
+
 ## OpenCode 2.5.1 — 2026-12-16 (multi-version support)
 
 Adds a second installable version and makes versions a data concern, not a code concern. OpenCode

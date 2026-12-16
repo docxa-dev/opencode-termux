@@ -8,7 +8,7 @@ compatibility layer, the version manifest, and a self-updating release system.
 
 | | |
 |---|---|
-| **DOCXA package version** | `1.0.0` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
+| **DOCXA package version** | `1.0.1` (see [`VERSION`](VERSION), [`CHANGELOG.md`](CHANGELOG.md)) |
 | **OpenCode versions offered** | v2.1.4 (stable legacy, default) · v2.5.1 (latest upstream) |
 | **Platform** | native Termux, aarch64 / ARM64, Android 7+ |
 | **Runtime** | Android bionic for Termux itself; GNU glibc isolated under `$PREFIX/glibc` for OpenCode |
@@ -336,6 +336,7 @@ VERSION                         the DOCXA package version
 launcher/opencode.template      the launcher template, rendered per version
 scripts/verify-install.sh       installation health checks
 scripts/release.sh              maintainer: build + publish a DOCXA package release
+scripts/test-update-system.sh   end-to-end tests for the update system (runs in a temp prefix)
 docs/GLIBC.md                   the GLIBC analysis and the corrected procedure
 docs/VERSIONS.md                adding an OpenCode version to the manifest
 docs/UPDATES.md                 how updating works, in detail
