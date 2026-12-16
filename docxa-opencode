@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-PKG_VERSION="1.1.2"          # DOCXA package version — must match ./VERSION
+PKG_VERSION="1.1.3"          # DOCXA package version — must match ./VERSION
 PKG_NAME="docxa-opencode"
 REPO_SLUG="docxa-dev/opencode-termux"
 REPO_URL="https://github.com/$REPO_SLUG"
