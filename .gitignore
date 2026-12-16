@@ -1,0 +1,10 @@
+# Payload tarballs are distributed as GitHub Release assets, not in git
+# (GitHub rejects git blobs over 100 MB; the payload is ~236 MB).
+*.tar.gz
+*.tar
+*.zip
+
+# Local build/verification leftovers
+*.bak-*
+*.log
+.opencode-verify/

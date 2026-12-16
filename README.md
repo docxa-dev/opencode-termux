@@ -1,66 +1,242 @@
-# OpenCode Termux Backup
+# DOCXA OpenCode Termux
 
-This folder contains a complete backup of OpenCode v2.1.4 installed on Termux (Android).
+**Native Termux (Android) packaging for OpenCode — maintained by [DOCXA](https://github.com/docxa-dev).**
 
-## Contents
+This repository is the official DOCXA-maintained distribution of OpenCode for **native Termux** on
+Android. It ships a verified, self-contained OpenCode installation and — critically — **correct
+GLIBC setup instructions**, which the earlier backup shipped wrong.
 
-- `opencode-termux-backup-YYYYMMDD-HHMMSS.tar.gz` - Complete backup tarball (~236 MB)
-- `install-opencode-termux.sh` - One-click installation script
+| | |
+|---|---|
+| **Project** | DOCXA OpenCode Termux |
+| **Maintainer** | DOCXA (`docxa-dev`) |
+| **OpenCode version published** | **v2.1.4** |
+| **Platform** | Termux on Android (aarch64), **native — not proot / not a Linux distro** |
+| **Runtime requirement** | Termux GLIBC stack (see [GLIBC setup](#glibc-setup-corrected)) |
+| **License** | MIT |
 
-## What's Included
+---
 
-The backup contains:
-1. **OpenCode binary** (`/usr/lib/opencode-214/opencode`) - The actual OpenCode executable (glibc/Bun build)
-2. **Launcher script** (`/usr/bin/opencode`) - Termux-compatible wrapper that uses glibc loader
-3. **glibc runtime** (`/usr/glibc/`) - Termux's glibc package required to run the glibc-built binary on Android's bionic libc
+## What this is
 
-## Quick Install (One Command)
+OpenCode's official release is a **glibc/Bun ELF executable**. Android uses **bionic** as its libc,
+so that binary cannot be executed directly on Termux: the kernel cannot honour its `PT_INTERP`
+(`/lib/ld-linux-aarch64.so.1`), and a direct exec fails with:
 
-```bash
-# Copy this entire folder to your Termux device, then run:
-bash ~/opencode-termux/install-opencode-termux.sh
+```
+cannot execute: required file not found
 ```
 
-## Manual Install
+Termux solves this with a **glibc compatibility layer** (an alternative dynamic loader plus its own
+library tree). This repository packages everything needed to run OpenCode v2.1.4 on native Termux
+without compiling from source and without proot:
 
-If you prefer manual installation:
+- the OpenCode **v2.1.4 binary** (glibc/Bun build),
+- a **launcher** (`usr/bin/opencode`) that runs the binary through Termux's glibc loader and starts
+  OpenCode's background service correctly,
+- the **glibc runtime** captured at backup time,
+- **correct, tested installation instructions** (the reason this repo exists — the original backup
+  told users to run `pkg install glibc`, which fails).
+
+## Android Bionic vs. GNU GLIBC
+
+These are two different C libraries and they are not interchangeable:
+
+| | Android **bionic** | GNU **GLIBC** |
+|---|---|---|
+| Ships with | Android itself (all Termux binaries) | Termux's `glibc` package |
+| Install prefix | `$PREFIX` (e.g. `/data/data/com.termux/files/usr`) | `$PREFIX/glibc` |
+| Dynamic loader | `$PREFIX/lib/ld-android.so` / bionic linker | `$PREFIX/glibc/bin/ld.so`, `$PREFIX/glibc/lib/ld-linux-aarch64.so.1` |
+| Who uses it | coreutils, bash, python, git, **Hermes Agent**, … | the glibc-built OpenCode binary, `*-glibc` packages |
+
+A bionic binary will not run under the glibc loader, and a glibc binary will not run under bionic.
+That is the whole reason a loader is needed here — **not** a missing package, and **not** a reason to
+use proot.
+
+## When GLIBC is required — and when it is not
+
+**GLIBC is required** when you run:
+
+- the OpenCode binary from this repo (it is a glibc/Bun build), or
+- any `*-glibc` package (`curl-glibc`, `bash-glibc`, `patchelf-glibc`, …), or
+- any other upstream Linux binary linked against glibc.
+
+**GLIBC is not required** for:
+
+- normal Termux packages (`pkg install git`, `python`, `nodejs`, `nodejs-lts`, …),
+- Termux-native Node.js / Bun builds that target Android,
+- **Hermes Agent / "Hermes Code"** — it is a Termux-native (bionic) installation and does **not**
+  depend on the glibc stack. Installing or updating the glibc layer does not affect it.
+
+## GLIBC setup (corrected)
+
+> **The original instructions in `opencode-termux.zip` said `pkg install glibc`.**
+> **That command fails on a clean Termux** — verified on this device:
+>
+> ```
+> $ apt-get --simulate ... install glibc        # termux-main enabled only
+> E: Unable to locate package glibc
+> $ apt-get --simulate ... install glibc-repo   # termux-main enabled only
+> Inst glibc-repo (1.0 ...)
+> ```
+>
+> `glibc` and `glibc-runner` live in the **separate Termux GLIBC repository**
+> (`packages-cf.termux.dev/apt/termux-glibc`). That repository is *not* enabled by default; the only
+> package in the default `termux-main` repo is `glibc-repo`, whose job is to enable it.
+
+### Correct procedure (verified working on this device)
 
 ```bash
-# Extract the tarball
-tar -xzf opencode-termux-backup-*.tar.gz -C /
-
-# The files will be placed in:
-# /data/data/com.termux/files/usr/bin/opencode
-# /data/data/com.termux/files/usr/lib/opencode-214/opencode
-# /data/data/com.termux/files/usr/glibc/
+pkg update
+pkg install glibc-repo      # enables the Termux GLIBC repo; its post-install script runs `apt update`
+pkg install glibc-runner    # pulls in `glibc` + the loader as dependencies
 ```
 
-## Requirements
+That is the documented upstream procedure, and it is what this device actually runs:
 
-- Termux (from F-Droid or GitHub, **not** Play Store)
-- Termux:API (optional, for some features)
-- `glibc` package: `pkg install glibc`
+```
+glibc-repo     1.0      (from termux-main)
+glibc-runner   2.0-3    (from termux-glibc)
+glibc          2.44     (from termux-glibc, dependency of glibc-runner)
+loader: $PREFIX/glibc/bin/ld.so
+```
 
-## Notes
+The `install-opencode-termux.sh` script in this repo performs these steps for you and verifies the
+result. Full detail, verification commands and troubleshooting: [`docs/GLIBC.md`](docs/GLIBC.md).
 
-- This is **OpenCode v2.1.4** - the version at backup time
-- OpenCode v2 uses a client-server architecture; the launcher auto-starts the background service
-- Config lives in `~/.config/opencode/` (created on first run)
-- To update: create a new backup from a device with the newer version
+**Do not add the glibc repository by hand** — `glibc-repo` is the supported way; a hand-written
+`sources.list` entry skips the `apt update` and leaves apt with a stale package index.
 
-## Why This Exists
+## Installation
 
-The official OpenCode build is a glibc/Bun executable. Android uses bionic libc, so the binary cannot run directly. Termux provides a glibc compatibility layer. This backup packages everything needed to run OpenCode on Termux without needing to compile from source or use complex workarounds.
-
-## Creating a New Backup
-
-On a Termux device with a working OpenCode installation:
+### One command
 
 ```bash
-mkdir -p ~/opencode-termux
-cd /data/data/com.termux/files
-tar -czf ~/opencode-termux/opencode-termux-backup-$(date +%Y%m%d-%H%M%S).tar.gz \
-  usr/bin/opencode \
-  usr/lib/opencode-214/opencode \
-  usr/glibc/
+git clone https://github.com/docxa-dev/opencode-termux.git
+cd opencode-termux
+bash install-opencode-termux.sh
 ```
+
+The installer:
+
+1. verifies it is running on native Termux (aarch64, not proot),
+2. establishes the GLIBC stack using the corrected procedure above (`--skip-glibc` to skip),
+3. **backs up** any existing `$PREFIX/bin/opencode` before touching it,
+4. installs the launcher and the v2.1.4 binary,
+5. runs `opencode --version` and checks it reports **v2.1.4**.
+
+Useful flags: `--prefix DIR` (install elsewhere — handy for testing), `--force`,
+`--skip-glibc`, `--tarball PATH`, `--no-verify`.
+
+### Manual install
+
+```bash
+# 1. Correct GLIBC prerequisites (see above)
+pkg update && pkg install glibc-repo && pkg install glibc-runner
+
+# 2. Extract the payload over $PREFIX
+tar -xzf opencode-termux-backup-*.tar.gz -C "$PREFIX"
+
+# 3. Check it
+opencode --version      # expect: opencode v2.1.4
+```
+
+The payload installs to:
+
+```
+$PREFIX/bin/opencode                 launcher (bash)
+$PREFIX/lib/opencode-214/opencode    OpenCode v2.1.4 binary (glibc/Bun)
+```
+
+The GLIBC runtime is **not** copied over your system's when the repo packages are installed —
+`glibc-runner` owns `$PREFIX/glibc`. The tarball's copy is a fallback for offline use only.
+
+## How to launch OpenCode
+
+```bash
+opencode                 # start the TUI
+opencode --version       # print version
+opencode service status  # service state
+opencode service stop    # stop the background service
+```
+
+The launcher handles two Termux-specific details so you don't have to:
+
+- it `unset LD_PRELOAD` (Termux's `libtermux-exec-ld-preload.so` makes the glibc loader abort with
+  `libc.so: invalid ELF header`), and
+- it starts OpenCode's background service **before** the client runs. OpenCode v2 starts its service
+  by re-executing `process.execPath`; under `ld.so` that is the loader itself, so a naive launch dies
+  with `Server process exited with code 127`. The launcher starts the service explicitly instead.
+
+Config lives in `~/.config/opencode/` and is created on first run.
+
+## Hermes Code compatibility
+
+OpenCode v2.1.4 runs correctly **alongside a Hermes Agent ("Hermes Code") installation**:
+
+- Hermes Agent is a **Termux-native / bionic** install under
+  `$PREFIX/lib/hermes-agent/`; this project never replaces, patches or shadows those files. The
+  glibc layer lives in `$PREFIX/glibc/` and is only reachable through the loader, so it cannot
+  hijack bionic binaries.
+- Verified on this device: Hermes Agent reports its version normally and OpenCode reports
+  `opencode v2.1.4` **in the same shell session**, with no `LD_PRELOAD` or `PATH` leakage between
+  them (the launcher unsets `LD_PRELOAD` instead of exporting it).
+
+## Known limitations
+
+1. **Published version is v2.1.4.** This repository publishes the v2.1.4 payload from
+   `opencode-termux.zip`, as instructed for this release. Refer to `CHANGELOG.md` for the version
+   actually installed on the maintainer's device.
+2. **aarch64 only.** The binary is an ARM64 glibc/Bun build. armv7/i686 Termux is not supported.
+3. **glibc builds are not Termux-tracked packages.** `$PREFIX/glibc` is a moving target maintained
+   by the Termux GLIBC project; a future glibc bump could require re-testing this payload.
+4. **One service port.** Versions of OpenCode share the default service port (43197). Do not run
+   both v2.1.4 and another major install's service at the same time.
+5. **Android may kill the background service** when Termux is swiped away or the device is under
+   memory pressure; re-run `opencode`, the launcher restarts it.
+6. **Large release asset.** The backup tarball is ~236 MB compressed (~460 MB extracted). Budget disk
+   space accordingly.
+7. Not tested on emulators, x86 translation layers, or non-Termux Android shells.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `E: Unable to locate package glibc` / `glibc-runner` | GLIBC repo not enabled | `pkg install glibc-repo && pkg update`, then retry |
+| `cannot execute: required file not found` | binary run without the glibc loader (`PT_INTERP` missing) | run `opencode` (the launcher), not the raw binary |
+| `libc.so: invalid ELF header` | `LD_PRELOAD` (termux-exec) leaked into a glibc process | `unset LD_PRELOAD` before invoking the loader |
+| `Server process exited with code 127` | OpenCode's service re-exec resolved to `ld.so` | use the launcher, which pre-starts the service |
+| `opencode: command not found` | not installed / `$PREFIX/bin` not in `PATH` | re-run the installer; check `echo $PATH` |
+| Wrong version printed | an older/newer payload is installed elsewhere | `opencode --version`; re-install with `--force` |
+| Service unresponsive | stale service process | `opencode service stop` then re-run |
+
+Diagnostics:
+
+```bash
+bash scripts/verify-install.sh
+```
+
+## How future updates will be maintained
+
+This repository is maintained by DOCXA and updated in future sessions:
+
+- **Versioning:** git tags + GitHub Releases per upstream OpenCode version. The payload is attached
+  to the release as a tarball asset (GitHub's 100 MB per-file git limit makes a Release asset the
+  correct home for a 236 MB payload).
+- **Changelog:** every release gets a `CHANGELOG.md` entry describing the OpenCode version, the glibc
+  versions it was verified against, and any launcher changes.
+- **Update procedure:** a new release is produced from a fresh device backup of the newer OpenCode
+  version, `install-opencode-termux.sh` is re-pointed at it, and the install is re-verified with
+  `scripts/verify-install.sh` on native Termux.
+- **Backward compatibility:** the launcher and installer keep the same command surface
+  (`opencode`, `opencode service …`) so upgrades do not change how you use it.
+- **Integrity:** every release publishes `SHA256SUMS` for the payload.
+
+## Credits
+
+- OpenCode — upstream project.
+- Termux GLIBC project (`glibc-repo`, `glibc`, `glibc-runner`) — the compatibility layer this
+  packaging depends on.
+- Packaging, testing and maintenance — **DOCXA**.
+
+MIT licensed — see [`LICENSE`](LICENSE).

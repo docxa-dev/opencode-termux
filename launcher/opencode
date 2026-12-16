@@ -1,0 +1,61 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# OpenCode v2.1.4 launcher for Termux.  Maintained by DOCXA.
+#
+# The official build is a glibc/Bun executable; Termux's native libc is bionic,
+# so the kernel cannot honour its PT_INTERP (/lib/ld-linux-aarch64.so.1) and a
+# direct exec fails with "cannot execute: required file not found".  It is run
+# through the loader from Termux's own glibc package instead.
+#
+# Two Termux-specific details are handled here:
+#   1. LD_PRELOAD is unset.  Termux exports libtermux-exec-ld-preload.so, a
+#      bionic preload; injected into a glibc process it aborts with
+#      ".../glibc/lib/libc.so: invalid ELF header".
+#   2. The background service is started here.  OpenCode v2 starts its service
+#      by re-executing process.execPath, which under a loader is ld.so itself,
+#      so a naive launch dies with "Server process exited with code 127".
+unset LD_PRELOAD
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+HOME="${HOME:-/data/data/com.termux/files/home}"
+BIN="$PREFIX/lib/opencode-214/opencode"
+LD="$PREFIX/glibc/bin/ld.so"
+GL="$PREFIX/glibc/lib"
+PORT="${OPENCODE_PORT:-43197}"
+
+if [ ! -x "$LD" ]; then
+    echo "opencode: glibc loader not found at $LD" >&2
+    echo "opencode: install it with:  pkg install glibc-repo && pkg install glibc-runner" >&2
+    echo "opencode: see https://github.com/docxa-dev/opencode-termux/blob/main/docs/GLIBC.md" >&2
+    exit 127
+fi
+if [ ! -x "$BIN" ]; then
+    echo "opencode: binary not found at $BIN" >&2
+    echo "opencode: re-run install-opencode-termux.sh" >&2
+    exit 127
+fi
+
+tmp="${TMPDIR:-}"
+if [ -z "$tmp" ] || [ ! -d "$tmp" ] || [ ! -w "$tmp" ]; then
+    TMPDIR="$PREFIX/tmp"
+    mkdir -p "$TMPDIR" 2>/dev/null
+fi
+export TMPDIR
+
+run() { exec "$LD" --library-path "$GL" "$BIN" "$@"; }
+
+# Commands that manage or ARE the server must not trigger the auto-start.
+case "$1 $2 " in
+    "service stop "*|"service status "*|"service restart "*|"serve "*) run "$@" ;;
+esac
+
+if ! pgrep -f "opencode-214/opencode serve --service" >/dev/null 2>&1; then
+    setsid "$LD" --library-path "$GL" "$BIN" serve --service --port "$PORT" \
+        >/dev/null 2>&1 </dev/null &
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then break; fi
+        i=$((i+1)); sleep 0.5
+    done
+fi
+
+run "$@"
