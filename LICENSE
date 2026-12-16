@@ -19,17 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
---------------------------------------------------------------------------------
-
-Third-party notices
-
-This repository redistributes an OpenCode binary and a snapshot of the Termux
-GLIBC runtime. Those components are the property of their respective projects
-and are governed by their own licenses:
-
-  - OpenCode            https://github.com/sst/opencode
-  - Termux GLIBC        https://github.com/termux-pacman/glibc-packages
-
-The MIT license above covers the packaging, launcher, installer, documentation
-and maintenance work authored by DOCXA. It does not relicense upstream code.

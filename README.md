@@ -239,4 +239,5 @@ This repository is maintained by DOCXA and updated in future sessions:
   packaging depends on.
 - Packaging, testing and maintenance — **DOCXA**.
 
-MIT licensed — see [`LICENSE`](LICENSE).
+MIT licensed — see [`LICENSE`](LICENSE). Upstream components redistributed in the payload are covered
+by their own licenses — see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
